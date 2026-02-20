@@ -7,6 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 from azure.ai.projects import AIProjectClient
 from azure.identity import DefaultAzureCredential
+from openai import AzureOpenAI
 
 
 @contextlib.asynccontextmanager
@@ -28,10 +29,22 @@ async def lifespan(app: fastapi.FastAPI):
         credential=credential,
     )
 
-    # Foundry docs: AIProjectClient can return an authenticated AzureOpenAI client
-    openai_client = project_client.get_openai_client(
-        api_version=os.getenv("OPENAI_API_VERSION"),
-    )
+    # Prefer API key auth for chat when provided.
+    # This avoids common 403s in local environments where the signed-in identity
+    # can access the Foundry project but doesn't have direct model inference rights.
+    openai_api_key = os.getenv("AZURE_OPENAI_API_KEY")
+    openai_endpoint = os.getenv("AZURE_OPENAI_ENDPOINT")
+    api_version = os.getenv("OPENAI_API_VERSION")
+
+    if openai_api_key and openai_endpoint:
+        openai_client = AzureOpenAI(
+            api_key=openai_api_key,
+            azure_endpoint=openai_endpoint,
+            api_version=api_version,
+        )
+    else:
+        # Fallback to Foundry-project authenticated client.
+        openai_client = project_client.get_openai_client(api_version=api_version)
 
     from .search_helper import SearchHelper
 
