@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>My First Chatbot</title>
+  </head>
+  <body>
+    <h1>My First Chatbot</h1>
+    <input id="msg" placeholder="Type message..." />
+    <button onclick="sendMsg()">Send</button>
+    <pre id="out"></pre>
+
+    <script>
+      async function sendMsg() {
+        const msg = document.getElementById("msg").value;
+        const res = await fetch("/chat", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ messages: [{ role: "user", content: msg }] })
+        });
+        const data = await res.json();
+        document.getElementById("out").textContent = data.answer;
+      }
+    </script>
+  </body>
+</html>

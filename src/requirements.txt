@@ -1,0 +1,9 @@
+azure-identity
+azure-ai-inference
+azure-ai-projects
+azure-search-documents
+python-dotenv
+fastapi
+uvicorn[standard]
+jinja2
+openai
