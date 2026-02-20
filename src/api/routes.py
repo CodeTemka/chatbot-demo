@@ -49,12 +49,17 @@ async def chat(chat_request: ChatRequest, request: Request):
         context = ""
 
         try:
-            # RAG retrieval (optional)
+            # RAG retrieval (optional). If retrieval fails (for example 403 from
+            # Azure AI Search or embeddings), continue without RAG context.
             if search_helper and user_messages:
                 user_query = user_messages[-1]["content"]
-                docs = search_helper.retrieve(user_query, k=5)
-                context = search_helper.build_context(docs)
-                citations = search_helper.build_citations(docs)
+                try:
+                    docs = search_helper.retrieve(user_query, k=5)
+                    context = search_helper.build_context(docs)
+                    citations = search_helper.build_citations(docs)
+                except Exception:
+                    context = ""
+                    citations = []
 
             # Build final messages with system instruction
             if context:
