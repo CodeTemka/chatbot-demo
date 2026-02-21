@@ -30,8 +30,6 @@ async def lifespan(app: fastapi.FastAPI):
     )
 
     # Prefer API key auth for chat when provided.
-    # This avoids common 403s in local environments where the signed-in identity
-    # can access the Foundry project but doesn't have direct model inference rights.
     openai_api_key = os.getenv("AZURE_OPENAI_API_KEY")
     openai_endpoint = os.getenv("AZURE_OPENAI_ENDPOINT")
     api_version = os.getenv("OPENAI_API_VERSION")
@@ -52,18 +50,21 @@ async def lifespan(app: fastapi.FastAPI):
     search_index = os.getenv("AZURE_AI_SEARCH_INDEX_NAME")
     embed_model = os.getenv("AZURE_AI_EMBED_DEPLOYMENT_NAME")
 
+    # NEW: API key for Azure AI Search
+    search_api_key = os.getenv("AZURE_AI_SEARCH_API_KEY")
+
     search_helper = None
     if search_endpoint and search_index and embed_model:
         search_helper = SearchHelper(
             endpoint=search_endpoint,
             index_name=search_index,
-            credential=credential,
+            credential=credential,          # still used for other things if needed
+            search_api_key=search_api_key,  # NEW: enables AzureKeyCredential path
             openai_client=openai_client,
             embed_model=embed_model,
         )
 
     app.state.search_helper = search_helper
-
     app.state.project_client = project_client
     app.state.openai_client = openai_client
     app.state.chat_model = model
@@ -71,7 +72,6 @@ async def lifespan(app: fastapi.FastAPI):
     try:
         yield
     finally:
-        # Close the project client (openai_client doesn't require close in most cases)
         project_client.close()
 
 

@@ -47,29 +47,54 @@ async def chat(chat_request: ChatRequest, request: Request):
         accumulated = ""
         citations = []
         context = ""
+        rag_used = False
 
         try:
-            # RAG retrieval (optional). If retrieval fails (for example 403 from
-            # Azure AI Search or embeddings), continue without RAG context.
-            if search_helper and user_messages:
-                user_query = user_messages[-1]["content"]
+            if not user_messages:
+                yield serialize_sse_event({"type": "completed_message", "content": "Error: No messages provided."})
+                yield serialize_sse_event({"type": "stream_end"})
+                return
+
+            user_query = user_messages[-1]["content"]
+            if not user_query or not str(user_query).strip():
+                yield serialize_sse_event({"type": "completed_message", "content": "Error: Empty user message."})
+                yield serialize_sse_event({"type": "stream_end"})
+                return
+
+            # Try RAG, but DO NOT fail if it returns nothing
+            if search_helper is not None:
                 try:
                     docs = search_helper.retrieve(user_query, k=5)
                     context = search_helper.build_context(docs)
                     citations = search_helper.build_citations(docs)
-                except Exception:
+
+                    if context.strip():
+                        rag_used = True
+                    else:
+                        # No usable context found -> fall back to normal chat
+                        rag_used = False
+                        context = ""
+                        citations = []
+                except Exception as e:
+                    # Retrieval failed -> fall back to normal chat
+                    rag_used = False
                     context = ""
                     citations = []
+                    # Optional: send a debug event to the client (safe, no crash)
+                    yield serialize_sse_event({"type": "rag_warning", "content": f"RAG failed, using fallback: {e}"})
 
-            # Build final messages with system instruction
-            if context:
+            # Build system prompt
+            if rag_used:
                 system_prompt = (
                     "You are a helpful assistant. Use the provided context to answer. "
-                    "If context is insufficient, say so.\n\n"
+                    "If the context is insufficient, say you don't have enough information.\n\n"
                     f"Context:\n{context}"
                 )
             else:
-                system_prompt = "You are a helpful assistant."
+                system_prompt = (
+                    "You are a helpful assistant. "
+                    "If you don't know the answer, say you don't know."
+                )
 
             messages = [{"role": "system", "content": system_prompt}] + user_messages
 
@@ -97,9 +122,12 @@ async def chat(chat_request: ChatRequest, request: Request):
             # Completed text
             yield serialize_sse_event({"type": "completed_message", "content": accumulated})
 
-            # Send citations as separate event
-            if citations:
+            # Send citations only if RAG succeeded and we have citations
+            if rag_used and citations:
                 yield serialize_sse_event({"type": "citations", "content": citations})
+
+            # Optional: tell the UI whether RAG was used
+            yield serialize_sse_event({"type": "rag_used", "content": rag_used})
 
             yield serialize_sse_event({"type": "stream_end"})
 

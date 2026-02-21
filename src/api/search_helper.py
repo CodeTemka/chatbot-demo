@@ -1,6 +1,7 @@
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 from azure.core.credentials import TokenCredential
+from azure.core.credentials import AzureKeyCredential
 from azure.search.documents import SearchClient
 from azure.search.documents.models import VectorizedQuery
 
@@ -13,8 +14,21 @@ class SearchHelper:
         credential: TokenCredential,
         openai_client,
         embed_model: str,
+        search_api_key: Optional[str] = None,
     ):
-        self.client = SearchClient(endpoint=endpoint, index_name=index_name, credential=credential)
+        # If an API key is provided, use it for Azure AI Search auth.
+        # Otherwise, fall back to Entra ID (TokenCredential).
+        if search_api_key:
+            search_credential = AzureKeyCredential(search_api_key)
+        else:
+            search_credential = credential
+
+        self.client = SearchClient(
+            endpoint=endpoint,
+            index_name=index_name,
+            credential=search_credential,
+        )
+
         self.openai_client = openai_client
         self.embed_model = embed_model
 
@@ -42,11 +56,13 @@ class SearchHelper:
 
         docs = []
         for r in results:
-            docs.append({
-                "token": r.get("token", ""),
-                "source": r.get("source", "unknown"),
-                "title": r.get("title", "untitled"),
-            })
+            docs.append(
+                {
+                    "token": r.get("token", ""),
+                    "source": r.get("source", "unknown"),
+                    "title": r.get("title", "untitled"),
+                }
+            )
         return docs
 
     @staticmethod
