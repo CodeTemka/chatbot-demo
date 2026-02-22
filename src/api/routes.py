@@ -30,6 +30,14 @@ async def health():
     return {"status": "ok"}
 
 
+@router.get("/chat-config")
+async def chat_config(request: Request):
+    return {
+        "chat_model": request.app.state.chat_model,
+        "rag_available": getattr(request.app.state, "search_helper", None) is not None,
+    }
+
+
 @router.post("/chat")
 async def chat(chat_request: ChatRequest, request: Request):
     openai_client = request.app.state.openai_client
