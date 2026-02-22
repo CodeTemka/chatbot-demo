@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from uuid import uuid4
 from typing import Dict, List
 
@@ -74,6 +75,7 @@ async def chat(chat_request: ChatRequest, request: Request):
     search_helper = getattr(request.app.state, "search_helper", None)
     max_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
     conversations = request.app.state.conversations
+    retrieval_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
 
     headers = {
         "Cache-Control": "no-cache",
@@ -93,6 +95,8 @@ async def chat(chat_request: ChatRequest, request: Request):
         citations = []
         context = ""
         rag_used = False
+        retrieved_docs_count = 0
+        started_at = time.perf_counter()
 
         try:
             if latest_user_message is None:
@@ -115,6 +119,7 @@ async def chat(chat_request: ChatRequest, request: Request):
                     docs = search_helper.retrieve(user_query, k=5)
                     context = search_helper.build_context(docs)
                     citations = search_helper.build_citations(docs)
+                    retrieved_docs_count = len(docs)
 
                     if context.strip():
                         rag_used = True
@@ -175,6 +180,17 @@ async def chat(chat_request: ChatRequest, request: Request):
                 yield serialize_sse_event({"type": "citations", "content": citations})
 
             yield serialize_sse_event({"type": "rag_used", "content": rag_used})
+            yield serialize_sse_event({
+                "type": "trace",
+                "content": {
+                    "conversation_id": conversation_id,
+                    "retrieval_mode": retrieval_mode,
+                    "rag_used": rag_used,
+                    "retrieved_docs_count": retrieved_docs_count,
+                    "latency_ms": int((time.perf_counter() - started_at) * 1000),
+                    "citations_count": len(citations),
+                },
+            })
             yield serialize_sse_event({"type": "stream_end"})
 
         except Exception as e:
