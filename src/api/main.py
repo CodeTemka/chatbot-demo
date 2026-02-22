@@ -52,6 +52,7 @@ async def lifespan(app: fastapi.FastAPI):
 
     # NEW: API key for Azure AI Search
     search_api_key = os.getenv("AZURE_AI_SEARCH_API_KEY")
+    retrieval_mode = os.getenv("RETRIEVAL_MODE", "hybrid").lower()
 
     search_helper = None
     if search_endpoint and search_index and embed_model:
@@ -62,12 +63,15 @@ async def lifespan(app: fastapi.FastAPI):
             search_api_key=search_api_key,  # NEW: enables AzureKeyCredential path
             openai_client=openai_client,
             embed_model=embed_model,
+            retrieval_mode=retrieval_mode,
         )
 
     app.state.search_helper = search_helper
+    app.state.conversations = {}
     app.state.project_client = project_client
     app.state.openai_client = openai_client
     app.state.chat_model = model
+    app.state.retrieval_mode = retrieval_mode
 
     try:
         yield
