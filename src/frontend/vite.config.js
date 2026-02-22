@@ -7,7 +7,8 @@ export default defineConfig({
     proxy: {
       "/chat": "http://127.0.0.1:8000",
       "/health": "http://127.0.0.1:8000",
-      "/chat-config": "http://127.0.0.1:8000"
+      "/chat-config": "http://127.0.0.1:8000",
+      "/chat/reset": "http://127.0.0.1:8000"
     }
   }
 });

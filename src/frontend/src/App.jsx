@@ -7,6 +7,7 @@ export default function App() {
   const [chatConfig, setChatConfig] = useState({
     chat_model: "(loading)",
     rag_available: false,
+    chat_history_turns: 0,
   });
 
   useEffect(() => {
@@ -20,10 +21,11 @@ export default function App() {
         setChatConfig({
           chat_model: data.chat_model ?? "unknown",
           rag_available: Boolean(data.rag_available),
+          chat_history_turns: Number(data.chat_history_turns ?? 0),
         });
       } catch (err) {
         console.warn("Could not load chat config:", err);
-        setChatConfig({ chat_model: "unknown", rag_available: false });
+        setChatConfig({ chat_model: "unknown", rag_available: false, chat_history_turns: 0 });
       }
     };
 
@@ -178,6 +180,7 @@ export default function App() {
       >
         <div><strong>Model:</strong> {chatConfig.chat_model}</div>
         <div><strong>RAG configured:</strong> {chatConfig.rag_available ? "Yes" : "No"}</div>
+        <div><strong>Memory window:</strong> last {chatConfig.chat_history_turns || "?"} user turns</div>
       </div>
 
       <div
@@ -259,7 +262,15 @@ export default function App() {
           Send
         </button>
         <button
-          onClick={() => setMessages([])}
+          onClick={async () => {
+            try {
+              await fetch("/chat/reset", { method: "POST" });
+            } catch (err) {
+              console.warn("Reset endpoint unavailable:", err);
+            } finally {
+              setMessages([]);
+            }
+          }}
           disabled={isResponding || messages.length === 0}
           style={{ padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}
         >
