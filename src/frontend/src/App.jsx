@@ -4,10 +4,13 @@ export default function App() {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState([]);
   const [isResponding, setIsResponding] = useState(false);
+  const [conversationId, setConversationId] = useState("");
   const [chatConfig, setChatConfig] = useState({
     chat_model: "(loading)",
     rag_available: false,
     chat_history_turns: 0,
+    server_sessions: false,
+    retrieval_mode: "unknown",
   });
 
   useEffect(() => {
@@ -22,10 +25,18 @@ export default function App() {
           chat_model: data.chat_model ?? "unknown",
           rag_available: Boolean(data.rag_available),
           chat_history_turns: Number(data.chat_history_turns ?? 0),
+          server_sessions: Boolean(data.server_sessions),
+          retrieval_mode: String(data.retrieval_mode || "unknown"),
         });
       } catch (err) {
         console.warn("Could not load chat config:", err);
-        setChatConfig({ chat_model: "unknown", rag_available: false, chat_history_turns: 0 });
+        setChatConfig({
+          chat_model: "unknown",
+          rag_available: false,
+          chat_history_turns: 0,
+          server_sessions: false,
+          retrieval_mode: "unknown",
+        });
       }
     };
 
@@ -59,10 +70,8 @@ export default function App() {
 
     try {
       const payload = {
-        messages: [...messages, userMsg].map((m) => ({
-          role: m.role,
-          content: m.content,
-        })),
+        conversation_id: conversationId || undefined,
+        messages: [{ role: "user", content: text }],
       };
 
       const response = await fetch("/chat", {
@@ -107,7 +116,9 @@ export default function App() {
               continue;
             }
 
-            if (data.type === "message") {
+            if (data.type === "conversation_id") {
+              setConversationId(String(data.content || ""));
+            } else if (data.type === "message") {
               accumulated += data.content ?? "";
               setMessages((prev) =>
                 prev.map((m) =>
@@ -181,6 +192,8 @@ export default function App() {
         <div><strong>Model:</strong> {chatConfig.chat_model}</div>
         <div><strong>RAG configured:</strong> {chatConfig.rag_available ? "Yes" : "No"}</div>
         <div><strong>Memory window:</strong> last {chatConfig.chat_history_turns || "?"} user turns</div>
+        <div><strong>Server sessions:</strong> {chatConfig.server_sessions ? "Yes" : "No"}</div>
+        <div><strong>Retrieval mode:</strong> {chatConfig.retrieval_mode}</div>
       </div>
 
       <div
@@ -264,11 +277,16 @@ export default function App() {
         <button
           onClick={async () => {
             try {
-              await fetch("/chat/reset", { method: "POST" });
+              await fetch("/chat/reset", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ conversation_id: conversationId || undefined }),
+              });
             } catch (err) {
               console.warn("Reset endpoint unavailable:", err);
             } finally {
               setMessages([]);
+              setConversationId("");
             }
           }}
           disabled={isResponding || messages.length === 0}

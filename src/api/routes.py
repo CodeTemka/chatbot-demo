@@ -1,5 +1,6 @@
 import json
 import os
+from uuid import uuid4
 from typing import Dict, List
 
 import fastapi
@@ -7,7 +8,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
-from .util import ChatRequest
+from .util import ChatRequest, ResetRequest
 
 router = fastapi.APIRouter()
 templates = Jinja2Templates(directory="api/templates")
@@ -22,10 +23,6 @@ def to_openai_messages(chat_request: ChatRequest) -> List[Dict]:
 
 
 def trim_to_last_turns(messages: List[Dict], max_turns: int) -> List[Dict]:
-    """
-    Keep only the most recent N user turns and any assistant replies between them.
-    This keeps token usage predictable while preserving conversational continuity.
-    """
     if max_turns <= 0:
         return messages
 
@@ -54,13 +51,19 @@ async def chat_config(request: Request):
         "chat_model": request.app.state.chat_model,
         "rag_available": getattr(request.app.state, "search_helper", None) is not None,
         "chat_history_turns": max_turns,
+        "server_sessions": True,
+        "retrieval_mode": getattr(request.app.state, "retrieval_mode", "hybrid"),
     }
 
 
 @router.post("/chat/reset")
-async def reset_chat():
-    # Placeholder endpoint for future server-side session state.
-    # Useful now for keeping a stable frontend-backend reset contract.
+async def reset_chat(reset_request: ResetRequest, request: Request):
+    conversation_id = (reset_request.conversation_id or "").strip()
+    conversations = request.app.state.conversations
+
+    if conversation_id and conversation_id in conversations:
+        del conversations[conversation_id]
+
     return {"status": "ok"}
 
 
@@ -70,6 +73,7 @@ async def chat(chat_request: ChatRequest, request: Request):
     model = request.app.state.chat_model
     search_helper = getattr(request.app.state, "search_helper", None)
     max_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
+    conversations = request.app.state.conversations
 
     headers = {
         "Cache-Control": "no-cache",
@@ -78,24 +82,33 @@ async def chat(chat_request: ChatRequest, request: Request):
     }
 
     async def response_stream():
-        user_messages = to_openai_messages(chat_request)
-        user_messages = trim_to_last_turns(user_messages, max_turns=max_turns)
+        incoming_messages = to_openai_messages(chat_request)
+        latest_user_message = None
+        for msg in reversed(incoming_messages):
+            if msg.get("role") == "user" and str(msg.get("content", "")).strip():
+                latest_user_message = msg
+                break
+
         accumulated = ""
         citations = []
         context = ""
         rag_used = False
 
         try:
-            if not user_messages:
-                yield serialize_sse_event({"type": "completed_message", "content": "Error: No messages provided."})
+            if latest_user_message is None:
+                yield serialize_sse_event({"type": "completed_message", "content": "Error: No user message provided."})
                 yield serialize_sse_event({"type": "stream_end"})
                 return
 
-            user_query = user_messages[-1]["content"]
-            if not user_query or not str(user_query).strip():
-                yield serialize_sse_event({"type": "completed_message", "content": "Error: Empty user message."})
-                yield serialize_sse_event({"type": "stream_end"})
-                return
+            conversation_id = (chat_request.conversation_id or "").strip() or str(uuid4())
+            history = conversations.get(conversation_id, [])
+            history.append(latest_user_message)
+            history = trim_to_last_turns(history, max_turns=max_turns)
+            conversations[conversation_id] = history
+
+            yield serialize_sse_event({"type": "conversation_id", "content": conversation_id})
+
+            user_query = latest_user_message["content"]
 
             if search_helper is not None:
                 try:
@@ -117,21 +130,22 @@ async def chat(chat_request: ChatRequest, request: Request):
 
             if rag_used:
                 system_prompt = (
-                    "You are a helpful assistant. Use the provided context to answer. "
-                    "If the context is insufficient, say you don't have enough information.\n\n"
+                    "You are a helpful assistant. Use ONLY the provided context when answering factual questions. "
+                    "If the context is insufficient, clearly say you do not have enough information from the knowledge base. "
+                    "Do not invent sources.\n\n"
                     f"Context:\n{context}"
                 )
             else:
                 system_prompt = (
                     "You are a helpful assistant. "
-                    "If you don't know the answer, say you don't know."
+                    "If you don't know the answer, say you don't know and ask the user to provide more details."
                 )
 
-            messages = [{"role": "system", "content": system_prompt}] + user_messages
+            model_messages = [{"role": "system", "content": system_prompt}] + history
 
             stream = openai_client.chat.completions.create(
                 model=model,
-                messages=messages,
+                messages=model_messages,
                 stream=True,
             )
 
@@ -148,6 +162,12 @@ async def chat(chat_request: ChatRequest, request: Request):
                 if token:
                     accumulated += token
                     yield serialize_sse_event({"type": "message", "content": token})
+
+            assistant_message = {"role": "assistant", "content": accumulated}
+            updated_history = conversations.get(conversation_id, [])
+            updated_history.append(assistant_message)
+            updated_history = trim_to_last_turns(updated_history, max_turns=max_turns)
+            conversations[conversation_id] = updated_history
 
             yield serialize_sse_event({"type": "completed_message", "content": accumulated})
 
