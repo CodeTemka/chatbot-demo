@@ -1,4 +1,5 @@
 import json
+import os
 from typing import Dict, List
 
 import fastapi
@@ -20,6 +21,22 @@ def to_openai_messages(chat_request: ChatRequest) -> List[Dict]:
     return [{"role": m.role, "content": m.content} for m in chat_request.messages]
 
 
+def trim_to_last_turns(messages: List[Dict], max_turns: int) -> List[Dict]:
+    """
+    Keep only the most recent N user turns and any assistant replies between them.
+    This keeps token usage predictable while preserving conversational continuity.
+    """
+    if max_turns <= 0:
+        return messages
+
+    user_indices = [idx for idx, msg in enumerate(messages) if msg.get("role") == "user"]
+    if len(user_indices) <= max_turns:
+        return messages
+
+    start_idx = user_indices[-max_turns]
+    return messages[start_idx:]
+
+
 @router.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     return templates.TemplateResponse("index.html", {"request": request})
@@ -30,11 +47,29 @@ async def health():
     return {"status": "ok"}
 
 
+@router.get("/chat-config")
+async def chat_config(request: Request):
+    max_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
+    return {
+        "chat_model": request.app.state.chat_model,
+        "rag_available": getattr(request.app.state, "search_helper", None) is not None,
+        "chat_history_turns": max_turns,
+    }
+
+
+@router.post("/chat/reset")
+async def reset_chat():
+    # Placeholder endpoint for future server-side session state.
+    # Useful now for keeping a stable frontend-backend reset contract.
+    return {"status": "ok"}
+
+
 @router.post("/chat")
 async def chat(chat_request: ChatRequest, request: Request):
     openai_client = request.app.state.openai_client
     model = request.app.state.chat_model
     search_helper = getattr(request.app.state, "search_helper", None)
+    max_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
 
     headers = {
         "Cache-Control": "no-cache",
@@ -44,6 +79,7 @@ async def chat(chat_request: ChatRequest, request: Request):
 
     async def response_stream():
         user_messages = to_openai_messages(chat_request)
+        user_messages = trim_to_last_turns(user_messages, max_turns=max_turns)
         accumulated = ""
         citations = []
         context = ""
@@ -61,7 +97,6 @@ async def chat(chat_request: ChatRequest, request: Request):
                 yield serialize_sse_event({"type": "stream_end"})
                 return
 
-            # Try RAG, but DO NOT fail if it returns nothing
             if search_helper is not None:
                 try:
                     docs = search_helper.retrieve(user_query, k=5)
@@ -71,19 +106,15 @@ async def chat(chat_request: ChatRequest, request: Request):
                     if context.strip():
                         rag_used = True
                     else:
-                        # No usable context found -> fall back to normal chat
                         rag_used = False
                         context = ""
                         citations = []
                 except Exception as e:
-                    # Retrieval failed -> fall back to normal chat
                     rag_used = False
                     context = ""
                     citations = []
-                    # Optional: send a debug event to the client (safe, no crash)
                     yield serialize_sse_event({"type": "rag_warning", "content": f"RAG failed, using fallback: {e}"})
 
-            # Build system prompt
             if rag_used:
                 system_prompt = (
                     "You are a helpful assistant. Use the provided context to answer. "
@@ -98,7 +129,6 @@ async def chat(chat_request: ChatRequest, request: Request):
 
             messages = [{"role": "system", "content": system_prompt}] + user_messages
 
-            # Stream response from model
             stream = openai_client.chat.completions.create(
                 model=model,
                 messages=messages,
@@ -119,16 +149,12 @@ async def chat(chat_request: ChatRequest, request: Request):
                     accumulated += token
                     yield serialize_sse_event({"type": "message", "content": token})
 
-            # Completed text
             yield serialize_sse_event({"type": "completed_message", "content": accumulated})
 
-            # Send citations only if RAG succeeded and we have citations
             if rag_used and citations:
                 yield serialize_sse_event({"type": "citations", "content": citations})
 
-            # Optional: tell the UI whether RAG was used
             yield serialize_sse_event({"type": "rag_used", "content": rag_used})
-
             yield serialize_sse_event({"type": "stream_end"})
 
         except Exception as e:

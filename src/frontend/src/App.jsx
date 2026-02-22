@@ -1,9 +1,36 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export default function App() {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState([]);
   const [isResponding, setIsResponding] = useState(false);
+  const [chatConfig, setChatConfig] = useState({
+    chat_model: "(loading)",
+    rag_available: false,
+    chat_history_turns: 0,
+  });
+
+  useEffect(() => {
+    const loadConfig = async () => {
+      try {
+        const res = await fetch("/chat-config");
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} ${res.statusText}`);
+        }
+        const data = await res.json();
+        setChatConfig({
+          chat_model: data.chat_model ?? "unknown",
+          rag_available: Boolean(data.rag_available),
+          chat_history_turns: Number(data.chat_history_turns ?? 0),
+        });
+      } catch (err) {
+        console.warn("Could not load chat config:", err);
+        setChatConfig({ chat_model: "unknown", rag_available: false, chat_history_turns: 0 });
+      }
+    };
+
+    loadConfig();
+  }, []);
 
   const sendMessage = async () => {
     const text = input.trim();
@@ -16,13 +43,14 @@ export default function App() {
       citations: [],
     };
 
-    // Add user message + placeholder assistant message
     const assistantId = crypto.randomUUID();
     const assistantPlaceholder = {
       id: assistantId,
       role: "assistant",
       content: "",
       citations: [],
+      ragUsed: false,
+      warning: "",
     };
 
     setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
@@ -63,7 +91,6 @@ export default function App() {
 
         buffer += decoder.decode(value, { stream: true });
 
-        // process stream line-by-line
         let boundary = buffer.indexOf("\n");
         while (boundary !== -1) {
           const line = buffer.slice(0, boundary).trim();
@@ -80,7 +107,6 @@ export default function App() {
               continue;
             }
 
-            // 1) streaming token chunk
             if (data.type === "message") {
               accumulated += data.content ?? "";
               setMessages((prev) =>
@@ -88,32 +114,33 @@ export default function App() {
                   m.id === assistantId ? { ...m, content: accumulated } : m
                 )
               );
-            }
-
-            // 2) completed message
-            else if (data.type === "completed_message") {
+            } else if (data.type === "completed_message") {
               accumulated = data.content ?? accumulated;
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantId ? { ...m, content: accumulated } : m
                 )
               );
-            }
-
-            // 3) citations event
-            else if (data.type === "citations") {
+            } else if (data.type === "citations") {
               const citations = Array.isArray(data.content) ? data.content : [];
-              console.log("citations:", citations);
-
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantId ? { ...m, citations } : m
                 )
               );
-            }
-
-            // 4) stream end
-            else if (data.type === "stream_end") {
+            } else if (data.type === "rag_used") {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId ? { ...m, ragUsed: Boolean(data.content) } : m
+                )
+              );
+            } else if (data.type === "rag_warning") {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId ? { ...m, warning: data.content ?? "RAG warning" } : m
+                )
+              );
+            } else if (data.type === "stream_end") {
               setIsResponding(false);
             }
           }
@@ -145,6 +172,21 @@ export default function App() {
         style={{
           border: "1px solid #ddd",
           borderRadius: 10,
+          padding: "10px 12px",
+          marginBottom: 12,
+          background: "#f7fbff",
+          fontSize: 14,
+        }}
+      >
+        <div><strong>Model:</strong> {chatConfig.chat_model}</div>
+        <div><strong>RAG configured:</strong> {chatConfig.rag_available ? "Yes" : "No"}</div>
+        <div><strong>Memory window:</strong> last {chatConfig.chat_history_turns || "?"} user turns</div>
+      </div>
+
+      <div
+        style={{
+          border: "1px solid #ddd",
+          borderRadius: 10,
           padding: 12,
           minHeight: 320,
           background: "#fafafa",
@@ -167,7 +209,18 @@ export default function App() {
 
             <div style={{ whiteSpace: "pre-wrap" }}>{m.content}</div>
 
-            {/* Render citations if present */}
+            {m.role === "assistant" && m.warning ? (
+              <div style={{ marginTop: 8, color: "#8a6d3b", fontSize: 13 }}>
+                {m.warning}
+              </div>
+            ) : null}
+
+            {m.role === "assistant" && (
+              <div style={{ marginTop: 8, fontSize: 12, color: "#666" }}>
+                Retrieval used: {m.ragUsed ? "Yes" : "No"}
+              </div>
+            )}
+
             {m.role === "assistant" && Array.isArray(m.citations) && m.citations.length > 0 && (
               <div style={{ marginTop: 10, fontSize: 13 }}>
                 <div style={{ fontWeight: 700, marginBottom: 4 }}>Citations</div>
@@ -207,6 +260,21 @@ export default function App() {
           style={{ padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}
         >
           Send
+        </button>
+        <button
+          onClick={async () => {
+            try {
+              await fetch("/chat/reset", { method: "POST" });
+            } catch (err) {
+              console.warn("Reset endpoint unavailable:", err);
+            } finally {
+              setMessages([]);
+            }
+          }}
+          disabled={isResponding || messages.length === 0}
+          style={{ padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}
+        >
+          Clear
         </button>
       </div>
     </div>
