@@ -1,12 +1,23 @@
 import json
+import os
+import time
+from uuid import uuid4
 from typing import Dict, List
 
 import fastapi
-from fastapi import Request
+from fastapi import Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
-from .util import ChatRequest
+from .db import (
+    clear_conversation,
+    get_messages,
+    get_recent_traces,
+    replace_messages,
+    save_message,
+    save_trace,
+)
+from .util import ChatRequest, ResetRequest
 
 router = fastapi.APIRouter()
 templates = Jinja2Templates(directory="api/templates")
@@ -20,6 +31,29 @@ def to_openai_messages(chat_request: ChatRequest) -> List[Dict]:
     return [{"role": m.role, "content": m.content} for m in chat_request.messages]
 
 
+def trim_to_last_turns(messages: List[Dict], max_turns: int) -> List[Dict]:
+    if max_turns <= 0:
+        return messages
+
+    user_indices = [idx for idx, msg in enumerate(messages) if msg.get("role") == "user"]
+    if len(user_indices) <= max_turns:
+        return messages
+
+    start_idx = user_indices[-max_turns]
+    return messages[start_idx:]
+
+
+def normalize_retrieval_mode(value: str, default_mode: str) -> str:
+    mode = (value or default_mode or "hybrid").lower().strip()
+    return mode if mode in {"hybrid", "vector"} else default_mode
+
+
+def clamp_int(value, fallback: int, minimum: int, maximum: int) -> int:
+    if value is None:
+        return fallback
+    return max(minimum, min(maximum, int(value)))
+
+
 @router.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     return templates.TemplateResponse("index.html", {"request": request})
@@ -30,11 +64,51 @@ async def health():
     return {"status": "ok"}
 
 
+@router.get("/chat-config")
+async def chat_config(request: Request):
+    max_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
+    return {
+        "chat_model": request.app.state.chat_model,
+        "rag_available": getattr(request.app.state, "search_helper", None) is not None,
+        "chat_history_turns": max_turns,
+        "server_sessions": True,
+        "retrieval_mode": getattr(request.app.state, "retrieval_mode", "hybrid"),
+        "retrieval_top_k": getattr(request.app.state, "retrieval_top_k", 5),
+    }
+
+
+@router.post("/chat/reset")
+async def reset_chat(reset_request: ResetRequest, request: Request):
+    conversation_id = (reset_request.conversation_id or "").strip()
+    db = request.app.state.db
+
+    if conversation_id:
+        clear_conversation(db, conversation_id)
+
+    return {"status": "ok"}
+
+
+@router.get("/traces")
+async def traces(request: Request, limit: int = Query(50, ge=1, le=200), conversation_id: str = ""):
+    db = request.app.state.db
+    return {"items": get_recent_traces(db, limit=limit, conversation_id=conversation_id.strip())}
+
+
 @router.post("/chat")
 async def chat(chat_request: ChatRequest, request: Request):
     openai_client = request.app.state.openai_client
     model = request.app.state.chat_model
     search_helper = getattr(request.app.state, "search_helper", None)
+
+    app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
+    app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
+    app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
+
+    effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
+    effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
+    effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
+
+    db = request.app.state.db
 
     headers = {
         "Cache-Control": "no-cache",
@@ -43,65 +117,73 @@ async def chat(chat_request: ChatRequest, request: Request):
     }
 
     async def response_stream():
-        user_messages = to_openai_messages(chat_request)
+        incoming_messages = to_openai_messages(chat_request)
+        latest_user_message = None
+        for msg in reversed(incoming_messages):
+            if msg.get("role") == "user" and str(msg.get("content", "")).strip():
+                latest_user_message = msg
+                break
+
         accumulated = ""
         citations = []
         context = ""
         rag_used = False
+        retrieved_docs_count = 0
+        started_at = time.perf_counter()
 
         try:
-            if not user_messages:
-                yield serialize_sse_event({"type": "completed_message", "content": "Error: No messages provided."})
+            if latest_user_message is None:
+                yield serialize_sse_event({"type": "completed_message", "content": "Error: No user message provided."})
                 yield serialize_sse_event({"type": "stream_end"})
                 return
 
-            user_query = user_messages[-1]["content"]
-            if not user_query or not str(user_query).strip():
-                yield serialize_sse_event({"type": "completed_message", "content": "Error: Empty user message."})
-                yield serialize_sse_event({"type": "stream_end"})
-                return
+            conversation_id = (chat_request.conversation_id or "").strip() or str(uuid4())
+            save_message(db, conversation_id, latest_user_message["role"], latest_user_message["content"])
+            history = get_messages(db, conversation_id)
+            history = trim_to_last_turns(history, max_turns=effective_turns)
+            replace_messages(db, conversation_id, history)
 
-            # Try RAG, but DO NOT fail if it returns nothing
+            yield serialize_sse_event({"type": "conversation_id", "content": conversation_id})
+
+            user_query = latest_user_message["content"]
+
             if search_helper is not None:
                 try:
-                    docs = search_helper.retrieve(user_query, k=5)
+                    docs = search_helper.retrieve(user_query, k=effective_top_k, retrieval_mode=effective_mode)
                     context = search_helper.build_context(docs)
                     citations = search_helper.build_citations(docs)
+                    retrieved_docs_count = len(docs)
 
                     if context.strip():
                         rag_used = True
                     else:
-                        # No usable context found -> fall back to normal chat
                         rag_used = False
                         context = ""
                         citations = []
                 except Exception as e:
-                    # Retrieval failed -> fall back to normal chat
                     rag_used = False
                     context = ""
                     citations = []
-                    # Optional: send a debug event to the client (safe, no crash)
                     yield serialize_sse_event({"type": "rag_warning", "content": f"RAG failed, using fallback: {e}"})
 
-            # Build system prompt
             if rag_used:
                 system_prompt = (
-                    "You are a helpful assistant. Use the provided context to answer. "
-                    "If the context is insufficient, say you don't have enough information.\n\n"
+                    "You are a helpful assistant. Use ONLY the provided context when answering factual questions. "
+                    "If the context is insufficient, clearly say you do not have enough information from the knowledge base. "
+                    "Do not invent sources.\n\n"
                     f"Context:\n{context}"
                 )
             else:
                 system_prompt = (
                     "You are a helpful assistant. "
-                    "If you don't know the answer, say you don't know."
+                    "If you don't know the answer, say you don't know and ask the user to provide more details."
                 )
 
-            messages = [{"role": "system", "content": system_prompt}] + user_messages
+            model_messages = [{"role": "system", "content": system_prompt}] + history
 
-            # Stream response from model
             stream = openai_client.chat.completions.create(
                 model=model,
-                messages=messages,
+                messages=model_messages,
                 stream=True,
             )
 
@@ -119,16 +201,30 @@ async def chat(chat_request: ChatRequest, request: Request):
                     accumulated += token
                     yield serialize_sse_event({"type": "message", "content": token})
 
-            # Completed text
+            assistant_message = {"role": "assistant", "content": accumulated}
+            save_message(db, conversation_id, assistant_message["role"], assistant_message["content"])
+            updated_history = get_messages(db, conversation_id)
+            updated_history = trim_to_last_turns(updated_history, max_turns=effective_turns)
+            replace_messages(db, conversation_id, updated_history)
+
             yield serialize_sse_event({"type": "completed_message", "content": accumulated})
 
-            # Send citations only if RAG succeeded and we have citations
             if rag_used and citations:
                 yield serialize_sse_event({"type": "citations", "content": citations})
 
-            # Optional: tell the UI whether RAG was used
             yield serialize_sse_event({"type": "rag_used", "content": rag_used})
-
+            trace = {
+                "conversation_id": conversation_id,
+                "retrieval_mode": effective_mode,
+                "rag_used": rag_used,
+                "retrieved_docs_count": retrieved_docs_count,
+                "latency_ms": int((time.perf_counter() - started_at) * 1000),
+                "citations_count": len(citations),
+                "top_k": effective_top_k,
+                "history_turns": effective_turns,
+            }
+            save_trace(db, trace)
+            yield serialize_sse_event({"type": "trace", "content": trace})
             yield serialize_sse_event({"type": "stream_end"})
 
         except Exception as e:
