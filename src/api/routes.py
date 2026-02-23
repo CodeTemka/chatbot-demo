@@ -99,6 +99,9 @@ async def chat(chat_request: ChatRequest, request: Request):
     openai_client = request.app.state.openai_client
     model = request.app.state.chat_model
     search_helper = getattr(request.app.state, "search_helper", None)
+    max_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
+    db = request.app.state.db
+    retrieval_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
 
     app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
     app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")

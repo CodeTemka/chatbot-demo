@@ -338,6 +338,27 @@ export default function App() {
         >
           Clear
         </button>
+        <button
+          onClick={async () => {
+            try {
+              await fetch("/chat/reset", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ conversation_id: conversationId || undefined }),
+              });
+            } catch (err) {
+              console.warn("Reset endpoint unavailable:", err);
+            } finally {
+              setMessages([]);
+              setConversationId("");
+              loadTraces({ onlyCurrentConversation: false, conversation: "" });
+            }
+          }}
+          disabled={isResponding || messages.length === 0}
+          style={{ padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}
+        >
+          Clear
+        </button>
       </div>
 
       <details style={{ marginTop: 16, border: "1px solid #ddd", borderRadius: 10, padding: 12, background: "#fff" }}>
