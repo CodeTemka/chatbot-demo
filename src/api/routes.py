@@ -5,10 +5,18 @@ from uuid import uuid4
 from typing import Dict, List
 
 import fastapi
-from fastapi import Request
+from fastapi import Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
+from .db import (
+    clear_conversation,
+    get_messages,
+    get_recent_traces,
+    replace_messages,
+    save_message,
+    save_trace,
+)
 from .util import ChatRequest, ResetRequest
 
 router = fastapi.APIRouter()
@@ -60,12 +68,20 @@ async def chat_config(request: Request):
 @router.post("/chat/reset")
 async def reset_chat(reset_request: ResetRequest, request: Request):
     conversation_id = (reset_request.conversation_id or "").strip()
-    conversations = request.app.state.conversations
+    db = request.app.state.db
 
-    if conversation_id and conversation_id in conversations:
-        del conversations[conversation_id]
+    if conversation_id:
+        clear_conversation(db, conversation_id)
 
     return {"status": "ok"}
+
+
+
+
+@router.get("/traces")
+async def traces(request: Request, limit: int = Query(50, ge=1, le=200), conversation_id: str = ""):
+    db = request.app.state.db
+    return {"items": get_recent_traces(db, limit=limit, conversation_id=conversation_id.strip())}
 
 
 @router.post("/chat")
@@ -74,7 +90,7 @@ async def chat(chat_request: ChatRequest, request: Request):
     model = request.app.state.chat_model
     search_helper = getattr(request.app.state, "search_helper", None)
     max_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
-    conversations = request.app.state.conversations
+    db = request.app.state.db
     retrieval_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
 
     headers = {
@@ -105,10 +121,10 @@ async def chat(chat_request: ChatRequest, request: Request):
                 return
 
             conversation_id = (chat_request.conversation_id or "").strip() or str(uuid4())
-            history = conversations.get(conversation_id, [])
-            history.append(latest_user_message)
+            save_message(db, conversation_id, latest_user_message["role"], latest_user_message["content"])
+            history = get_messages(db, conversation_id)
             history = trim_to_last_turns(history, max_turns=max_turns)
-            conversations[conversation_id] = history
+            replace_messages(db, conversation_id, history)
 
             yield serialize_sse_event({"type": "conversation_id", "content": conversation_id})
 
@@ -169,10 +185,10 @@ async def chat(chat_request: ChatRequest, request: Request):
                     yield serialize_sse_event({"type": "message", "content": token})
 
             assistant_message = {"role": "assistant", "content": accumulated}
-            updated_history = conversations.get(conversation_id, [])
-            updated_history.append(assistant_message)
+            save_message(db, conversation_id, assistant_message["role"], assistant_message["content"])
+            updated_history = get_messages(db, conversation_id)
             updated_history = trim_to_last_turns(updated_history, max_turns=max_turns)
-            conversations[conversation_id] = updated_history
+            replace_messages(db, conversation_id, updated_history)
 
             yield serialize_sse_event({"type": "completed_message", "content": accumulated})
 
@@ -180,17 +196,16 @@ async def chat(chat_request: ChatRequest, request: Request):
                 yield serialize_sse_event({"type": "citations", "content": citations})
 
             yield serialize_sse_event({"type": "rag_used", "content": rag_used})
-            yield serialize_sse_event({
-                "type": "trace",
-                "content": {
-                    "conversation_id": conversation_id,
-                    "retrieval_mode": retrieval_mode,
-                    "rag_used": rag_used,
-                    "retrieved_docs_count": retrieved_docs_count,
-                    "latency_ms": int((time.perf_counter() - started_at) * 1000),
-                    "citations_count": len(citations),
-                },
-            })
+            trace = {
+                "conversation_id": conversation_id,
+                "retrieval_mode": retrieval_mode,
+                "rag_used": rag_used,
+                "retrieved_docs_count": retrieved_docs_count,
+                "latency_ms": int((time.perf_counter() - started_at) * 1000),
+                "citations_count": len(citations),
+            }
+            save_trace(db, trace)
+            yield serialize_sse_event({"type": "trace", "content": trace})
             yield serialize_sse_event({"type": "stream_end"})
 
         except Exception as e:

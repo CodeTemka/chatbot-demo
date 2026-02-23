@@ -9,6 +9,8 @@ from azure.ai.projects import AIProjectClient
 from azure.identity import DefaultAzureCredential
 from openai import AzureOpenAI
 
+from .db import init_db
+
 
 @contextlib.asynccontextmanager
 async def lifespan(app: fastapi.FastAPI):
@@ -67,7 +69,8 @@ async def lifespan(app: fastapi.FastAPI):
         )
 
     app.state.search_helper = search_helper
-    app.state.conversations = {}
+    db_path = os.getenv("CHATBOT_DB_PATH", "src/api/data/chatbot.db")
+    app.state.db = init_db(db_path)
     app.state.project_client = project_client
     app.state.openai_client = openai_client
     app.state.chat_model = model
@@ -77,6 +80,7 @@ async def lifespan(app: fastapi.FastAPI):
         yield
     finally:
         project_client.close()
+        app.state.db.close()
 
 
 def create_app():
