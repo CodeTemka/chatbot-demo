@@ -43,6 +43,17 @@ def trim_to_last_turns(messages: List[Dict], max_turns: int) -> List[Dict]:
     return messages[start_idx:]
 
 
+def normalize_retrieval_mode(value: str, default_mode: str) -> str:
+    mode = (value or default_mode or "hybrid").lower().strip()
+    return mode if mode in {"hybrid", "vector"} else default_mode
+
+
+def clamp_int(value, fallback: int, minimum: int, maximum: int) -> int:
+    if value is None:
+        return fallback
+    return max(minimum, min(maximum, int(value)))
+
+
 @router.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     return templates.TemplateResponse("index.html", {"request": request})
@@ -62,6 +73,7 @@ async def chat_config(request: Request):
         "chat_history_turns": max_turns,
         "server_sessions": True,
         "retrieval_mode": getattr(request.app.state, "retrieval_mode", "hybrid"),
+        "retrieval_top_k": getattr(request.app.state, "retrieval_top_k", 5),
     }
 
 
@@ -74,8 +86,6 @@ async def reset_chat(reset_request: ResetRequest, request: Request):
         clear_conversation(db, conversation_id)
 
     return {"status": "ok"}
-
-
 
 
 @router.get("/traces")
@@ -92,6 +102,16 @@ async def chat(chat_request: ChatRequest, request: Request):
     max_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
     db = request.app.state.db
     retrieval_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
+
+    app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
+    app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
+    app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
+
+    effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
+    effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
+    effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
+
+    db = request.app.state.db
 
     headers = {
         "Cache-Control": "no-cache",
@@ -123,7 +143,7 @@ async def chat(chat_request: ChatRequest, request: Request):
             conversation_id = (chat_request.conversation_id or "").strip() or str(uuid4())
             save_message(db, conversation_id, latest_user_message["role"], latest_user_message["content"])
             history = get_messages(db, conversation_id)
-            history = trim_to_last_turns(history, max_turns=max_turns)
+            history = trim_to_last_turns(history, max_turns=effective_turns)
             replace_messages(db, conversation_id, history)
 
             yield serialize_sse_event({"type": "conversation_id", "content": conversation_id})
@@ -132,7 +152,7 @@ async def chat(chat_request: ChatRequest, request: Request):
 
             if search_helper is not None:
                 try:
-                    docs = search_helper.retrieve(user_query, k=5)
+                    docs = search_helper.retrieve(user_query, k=effective_top_k, retrieval_mode=effective_mode)
                     context = search_helper.build_context(docs)
                     citations = search_helper.build_citations(docs)
                     retrieved_docs_count = len(docs)
@@ -187,7 +207,7 @@ async def chat(chat_request: ChatRequest, request: Request):
             assistant_message = {"role": "assistant", "content": accumulated}
             save_message(db, conversation_id, assistant_message["role"], assistant_message["content"])
             updated_history = get_messages(db, conversation_id)
-            updated_history = trim_to_last_turns(updated_history, max_turns=max_turns)
+            updated_history = trim_to_last_turns(updated_history, max_turns=effective_turns)
             replace_messages(db, conversation_id, updated_history)
 
             yield serialize_sse_event({"type": "completed_message", "content": accumulated})
@@ -198,11 +218,13 @@ async def chat(chat_request: ChatRequest, request: Request):
             yield serialize_sse_event({"type": "rag_used", "content": rag_used})
             trace = {
                 "conversation_id": conversation_id,
-                "retrieval_mode": retrieval_mode,
+                "retrieval_mode": effective_mode,
                 "rag_used": rag_used,
                 "retrieved_docs_count": retrieved_docs_count,
                 "latency_ms": int((time.perf_counter() - started_at) * 1000),
                 "citations_count": len(citations),
+                "top_k": effective_top_k,
+                "history_turns": effective_turns,
             }
             save_trace(db, trace)
             yield serialize_sse_event({"type": "trace", "content": trace})

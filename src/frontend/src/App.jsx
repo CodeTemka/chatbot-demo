@@ -5,15 +5,24 @@ export default function App() {
   const [messages, setMessages] = useState([]);
   const [isResponding, setIsResponding] = useState(false);
   const [conversationId, setConversationId] = useState("");
+
   const [traceOnlyCurrentConversation, setTraceOnlyCurrentConversation] = useState(true);
   const [traces, setTraces] = useState([]);
   const [traceError, setTraceError] = useState("");
+
   const [chatConfig, setChatConfig] = useState({
     chat_model: "(loading)",
     rag_available: false,
-    chat_history_turns: 0,
+    chat_history_turns: 8,
     server_sessions: false,
-    retrieval_mode: "unknown",
+    retrieval_mode: "hybrid",
+    retrieval_top_k: 5,
+  });
+
+  const [runtimeControls, setRuntimeControls] = useState({
+    retrieval_mode: "hybrid",
+    top_k: 5,
+    history_turns: 8,
   });
 
   const loadTraces = async ({ onlyCurrentConversation = traceOnlyCurrentConversation, conversation = conversationId } = {}) => {
@@ -45,22 +54,22 @@ export default function App() {
           throw new Error(`HTTP ${res.status} ${res.statusText}`);
         }
         const data = await res.json();
-        setChatConfig({
+        const config = {
           chat_model: data.chat_model ?? "unknown",
           rag_available: Boolean(data.rag_available),
-          chat_history_turns: Number(data.chat_history_turns ?? 0),
+          chat_history_turns: Number(data.chat_history_turns ?? 8),
           server_sessions: Boolean(data.server_sessions),
-          retrieval_mode: String(data.retrieval_mode || "unknown"),
+          retrieval_mode: String(data.retrieval_mode || "hybrid"),
+          retrieval_top_k: Number(data.retrieval_top_k ?? 5),
+        };
+        setChatConfig(config);
+        setRuntimeControls({
+          retrieval_mode: config.retrieval_mode,
+          top_k: config.retrieval_top_k,
+          history_turns: config.chat_history_turns,
         });
       } catch (err) {
         console.warn("Could not load chat config:", err);
-        setChatConfig({
-          chat_model: "unknown",
-          rag_available: false,
-          chat_history_turns: 0,
-          server_sessions: false,
-          retrieval_mode: "unknown",
-        });
       }
     };
 
@@ -97,6 +106,9 @@ export default function App() {
     try {
       const payload = {
         conversation_id: conversationId || undefined,
+        retrieval_mode: runtimeControls.retrieval_mode,
+        top_k: Number(runtimeControls.top_k),
+        history_turns: Number(runtimeControls.history_turns),
         messages: [{ role: "user", content: text }],
       };
 
@@ -212,62 +224,67 @@ export default function App() {
     <div style={{ maxWidth: 980, margin: "24px auto", fontFamily: "Arial, sans-serif" }}>
       <h1>My Chatbot (Streaming + Citations)</h1>
 
-      <div
-        style={{
-          border: "1px solid #ddd",
-          borderRadius: 10,
-          padding: "10px 12px",
-          marginBottom: 12,
-          background: "#f7fbff",
-          fontSize: 14,
-        }}
-      >
+      <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: "10px 12px", marginBottom: 12, background: "#f7fbff", fontSize: 14 }}>
         <div><strong>Model:</strong> {chatConfig.chat_model}</div>
         <div><strong>RAG configured:</strong> {chatConfig.rag_available ? "Yes" : "No"}</div>
         <div><strong>Memory window:</strong> last {chatConfig.chat_history_turns || "?"} user turns</div>
         <div><strong>Server sessions:</strong> {chatConfig.server_sessions ? "Yes" : "No"}</div>
         <div><strong>Retrieval mode:</strong> {chatConfig.retrieval_mode}</div>
+        <div><strong>Default Top K:</strong> {chatConfig.retrieval_top_k}</div>
         <div><strong>Conversation ID:</strong> {conversationId || "(not started yet)"}</div>
       </div>
 
-      <div
-        style={{
-          border: "1px solid #ddd",
-          borderRadius: 10,
-          padding: 12,
-          minHeight: 320,
-          background: "#fafafa",
-        }}
-      >
+      <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: 12, marginBottom: 12, background: "#fff" }}>
+        <div style={{ fontWeight: 700, marginBottom: 8 }}>Runtime Controls</div>
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+          <label style={{ fontSize: 14 }}>
+            Retrieval mode
+            <select
+              value={runtimeControls.retrieval_mode}
+              onChange={(e) => setRuntimeControls((prev) => ({ ...prev, retrieval_mode: e.target.value }))}
+              style={{ marginLeft: 8 }}
+              disabled={isResponding}
+            >
+              <option value="hybrid">hybrid</option>
+              <option value="vector">vector</option>
+            </select>
+          </label>
+
+          <label style={{ fontSize: 14 }}>
+            Top K
+            <input
+              type="number"
+              min={1}
+              max={20}
+              value={runtimeControls.top_k}
+              onChange={(e) => setRuntimeControls((prev) => ({ ...prev, top_k: e.target.value }))}
+              style={{ width: 70, marginLeft: 8 }}
+              disabled={isResponding}
+            />
+          </label>
+
+          <label style={{ fontSize: 14 }}>
+            History turns
+            <input
+              type="number"
+              min={1}
+              max={20}
+              value={runtimeControls.history_turns}
+              onChange={(e) => setRuntimeControls((prev) => ({ ...prev, history_turns: e.target.value }))}
+              style={{ width: 70, marginLeft: 8 }}
+              disabled={isResponding}
+            />
+          </label>
+        </div>
+      </div>
+
+      <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: 12, minHeight: 320, background: "#fafafa" }}>
         {messages.map((m) => (
-          <div
-            key={m.id}
-            style={{
-              margin: "10px 0",
-              padding: "10px 12px",
-              borderRadius: 8,
-              background: m.role === "user" ? "#e8f2ff" : "#fff",
-              border: "1px solid #eee",
-            }}
-          >
-            <div style={{ fontWeight: 700, marginBottom: 6 }}>
-              {m.role === "user" ? "You" : "Assistant"}
-            </div>
-
+          <div key={m.id} style={{ margin: "10px 0", padding: "10px 12px", borderRadius: 8, background: m.role === "user" ? "#e8f2ff" : "#fff", border: "1px solid #eee" }}>
+            <div style={{ fontWeight: 700, marginBottom: 6 }}>{m.role === "user" ? "You" : "Assistant"}</div>
             <div style={{ whiteSpace: "pre-wrap" }}>{m.content}</div>
-
-            {m.role === "assistant" && m.warning ? (
-              <div style={{ marginTop: 8, color: "#8a6d3b", fontSize: 13 }}>
-                {m.warning}
-              </div>
-            ) : null}
-
-            {m.role === "assistant" && (
-              <div style={{ marginTop: 8, fontSize: 12, color: "#666" }}>
-                Retrieval used: {m.ragUsed ? "Yes" : "No"}
-              </div>
-            )}
-
+            {m.role === "assistant" && m.warning ? <div style={{ marginTop: 8, color: "#8a6d3b", fontSize: 13 }}>{m.warning}</div> : null}
+            {m.role === "assistant" && <div style={{ marginTop: 8, fontSize: 12, color: "#666" }}>Retrieval used: {m.ragUsed ? "Yes" : "No"}</div>}
             {m.role === "assistant" && Array.isArray(m.citations) && m.citations.length > 0 && (
               <div style={{ marginTop: 10, fontSize: 13 }}>
                 <div style={{ fontWeight: 700, marginBottom: 4 }}>Citations</div>
@@ -285,11 +302,7 @@ export default function App() {
           </div>
         ))}
 
-        {isResponding && (
-          <div style={{ color: "#666", fontStyle: "italic", marginTop: 8 }}>
-            Assistant is typing...
-          </div>
-        )}
+        {isResponding && <div style={{ color: "#666", fontStyle: "italic", marginTop: 8 }}>Assistant is typing...</div>}
       </div>
 
       <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
@@ -301,12 +314,29 @@ export default function App() {
           onKeyDown={(e) => e.key === "Enter" && sendMessage()}
           disabled={isResponding}
         />
+        <button onClick={sendMessage} disabled={isResponding} style={{ padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}>
+          Send
+        </button>
         <button
-          onClick={sendMessage}
-          disabled={isResponding}
+          onClick={async () => {
+            try {
+              await fetch("/chat/reset", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ conversation_id: conversationId || undefined }),
+              });
+            } catch (err) {
+              console.warn("Reset endpoint unavailable:", err);
+            } finally {
+              setMessages([]);
+              setConversationId("");
+              loadTraces({ onlyCurrentConversation: false, conversation: "" });
+            }
+          }}
+          disabled={isResponding || messages.length === 0}
           style={{ padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}
         >
-          Send
+          Clear
         </button>
         <button
           onClick={async () => {
@@ -345,19 +375,14 @@ export default function App() {
             Only current conversation
           </label>
           <button
-            onClick={() => loadTraces({
-              onlyCurrentConversation: traceOnlyCurrentConversation,
-              conversation: conversationId,
-            })}
+            onClick={() => loadTraces({ onlyCurrentConversation: traceOnlyCurrentConversation, conversation: conversationId })}
             style={{ padding: "6px 10px", borderRadius: 8, cursor: "pointer" }}
           >
             Refresh
           </button>
         </div>
 
-        {traceError ? (
-          <div style={{ color: "#b94a48", marginBottom: 8, fontSize: 13 }}>{traceError}</div>
-        ) : null}
+        {traceError ? <div style={{ color: "#b94a48", marginBottom: 8, fontSize: 13 }}>{traceError}</div> : null}
 
         <div style={{ overflowX: "auto" }}>
           <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
@@ -366,6 +391,8 @@ export default function App() {
                 <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Time</th>
                 <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Conversation</th>
                 <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Mode</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Top K</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>History turns</th>
                 <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>RAG used</th>
                 <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Docs</th>
                 <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Citations</th>
@@ -375,7 +402,7 @@ export default function App() {
             <tbody>
               {traces.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ padding: 8, color: "#666" }}>No traces yet.</td>
+                  <td colSpan={9} style={{ padding: 8, color: "#666" }}>No traces yet.</td>
                 </tr>
               ) : (
                 traces.map((t, idx) => (
@@ -383,6 +410,8 @@ export default function App() {
                     <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.created_at || "-"}</td>
                     <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0", maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis" }}>{t.conversation_id || "-"}</td>
                     <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.retrieval_mode || "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.top_k ?? "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.history_turns ?? "-"}</td>
                     <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.rag_used ? "Yes" : "No"}</td>
                     <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.retrieved_docs_count ?? "-"}</td>
                     <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.citations_count ?? "-"}</td>

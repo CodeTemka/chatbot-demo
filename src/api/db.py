@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS chat_traces (
     retrieved_docs_count INTEGER NOT NULL,
     citations_count INTEGER NOT NULL,
     latency_ms INTEGER NOT NULL,
+    top_k INTEGER NOT NULL DEFAULT 5,
+    history_turns INTEGER NOT NULL DEFAULT 8,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -31,11 +33,23 @@ ON chat_traces(conversation_id, id);
 """
 
 
+def _ensure_chat_traces_columns(conn: sqlite3.Connection) -> None:
+    rows = conn.execute("PRAGMA table_info(chat_traces)").fetchall()
+    existing = {row[1] for row in rows}
+
+    if "top_k" not in existing:
+        conn.execute("ALTER TABLE chat_traces ADD COLUMN top_k INTEGER NOT NULL DEFAULT 5")
+    if "history_turns" not in existing:
+        conn.execute("ALTER TABLE chat_traces ADD COLUMN history_turns INTEGER NOT NULL DEFAULT 8")
+    conn.commit()
+
+
 def init_db(db_path: str) -> sqlite3.Connection:
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _ensure_chat_traces_columns(conn)
     conn.commit()
     return conn
 
@@ -75,8 +89,8 @@ def save_trace(conn: sqlite3.Connection, trace: Dict[str, Any]) -> None:
     conn.execute(
         """
         INSERT INTO chat_traces
-        (conversation_id, retrieval_mode, rag_used, retrieved_docs_count, citations_count, latency_ms)
-        VALUES (?, ?, ?, ?, ?, ?)
+        (conversation_id, retrieval_mode, rag_used, retrieved_docs_count, citations_count, latency_ms, top_k, history_turns)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             trace["conversation_id"],
@@ -85,6 +99,8 @@ def save_trace(conn: sqlite3.Connection, trace: Dict[str, Any]) -> None:
             int(trace["retrieved_docs_count"]),
             int(trace["citations_count"]),
             int(trace["latency_ms"]),
+            int(trace["top_k"]),
+            int(trace["history_turns"]),
         ),
     )
     conn.commit()
@@ -94,7 +110,8 @@ def get_recent_traces(conn: sqlite3.Connection, limit: int = 50, conversation_id
     if conversation_id:
         rows = conn.execute(
             """
-            SELECT conversation_id, retrieval_mode, rag_used, retrieved_docs_count, citations_count, latency_ms, created_at
+            SELECT conversation_id, retrieval_mode, rag_used, retrieved_docs_count, citations_count,
+                   latency_ms, top_k, history_turns, created_at
             FROM chat_traces
             WHERE conversation_id = ?
             ORDER BY id DESC
@@ -105,7 +122,8 @@ def get_recent_traces(conn: sqlite3.Connection, limit: int = 50, conversation_id
     else:
         rows = conn.execute(
             """
-            SELECT conversation_id, retrieval_mode, rag_used, retrieved_docs_count, citations_count, latency_ms, created_at
+            SELECT conversation_id, retrieval_mode, rag_used, retrieved_docs_count, citations_count,
+                   latency_ms, top_k, history_turns, created_at
             FROM chat_traces
             ORDER BY id DESC
             LIMIT ?
@@ -121,6 +139,8 @@ def get_recent_traces(conn: sqlite3.Connection, limit: int = 50, conversation_id
             "retrieved_docs_count": row["retrieved_docs_count"],
             "citations_count": row["citations_count"],
             "latency_ms": row["latency_ms"],
+            "top_k": row["top_k"],
+            "history_turns": row["history_turns"],
             "created_at": row["created_at"],
         }
         for row in rows
