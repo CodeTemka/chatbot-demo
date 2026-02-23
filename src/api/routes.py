@@ -9,6 +9,7 @@ from fastapi import Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
+from .auth import get_current_user_id
 from .db import (
     clear_conversation,
     get_messages,
@@ -74,6 +75,7 @@ async def chat_config(request: Request):
         "server_sessions": True,
         "retrieval_mode": getattr(request.app.state, "retrieval_mode", "hybrid"),
         "retrieval_top_k": getattr(request.app.state, "retrieval_top_k", 5),
+        "auth_required": os.getenv("AUTH_REQUIRED", "false").lower() == "true",
     }
 
 
@@ -81,9 +83,10 @@ async def chat_config(request: Request):
 async def reset_chat(reset_request: ResetRequest, request: Request):
     conversation_id = (reset_request.conversation_id or "").strip()
     db = request.app.state.db
+    user_id = get_current_user_id(request)
 
     if conversation_id:
-        clear_conversation(db, conversation_id)
+        clear_conversation(db, user_id, conversation_id)
 
     return {"status": "ok"}
 
@@ -91,7 +94,8 @@ async def reset_chat(reset_request: ResetRequest, request: Request):
 @router.get("/traces")
 async def traces(request: Request, limit: int = Query(50, ge=1, le=200), conversation_id: str = ""):
     db = request.app.state.db
-    return {"items": get_recent_traces(db, limit=limit, conversation_id=conversation_id.strip())}
+    user_id = get_current_user_id(request)
+    return {"items": get_recent_traces(db, user_id=user_id, limit=limit, conversation_id=conversation_id.strip())}
 
 
 @router.post("/chat")
@@ -123,6 +127,17 @@ async def chat(chat_request: ChatRequest, request: Request):
 
     db = request.app.state.db
 
+    app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
+    app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
+    app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
+
+    effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
+    effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
+    effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
+
+    db = request.app.state.db
+    user_id = get_current_user_id(request)
+
     headers = {
         "Cache-Control": "no-cache",
         "Connection": "keep-alive",
@@ -151,10 +166,10 @@ async def chat(chat_request: ChatRequest, request: Request):
                 return
 
             conversation_id = (chat_request.conversation_id or "").strip() or str(uuid4())
-            save_message(db, conversation_id, latest_user_message["role"], latest_user_message["content"])
-            history = get_messages(db, conversation_id)
+            save_message(db, user_id, conversation_id, latest_user_message["role"], latest_user_message["content"])
+            history = get_messages(db, user_id, conversation_id)
             history = trim_to_last_turns(history, max_turns=effective_turns)
-            replace_messages(db, conversation_id, history)
+            replace_messages(db, user_id, conversation_id, history)
 
             yield serialize_sse_event({"type": "conversation_id", "content": conversation_id})
 
@@ -215,10 +230,10 @@ async def chat(chat_request: ChatRequest, request: Request):
                     yield serialize_sse_event({"type": "message", "content": token})
 
             assistant_message = {"role": "assistant", "content": accumulated}
-            save_message(db, conversation_id, assistant_message["role"], assistant_message["content"])
-            updated_history = get_messages(db, conversation_id)
+            save_message(db, user_id, conversation_id, assistant_message["role"], assistant_message["content"])
+            updated_history = get_messages(db, user_id, conversation_id)
             updated_history = trim_to_last_turns(updated_history, max_turns=effective_turns)
-            replace_messages(db, conversation_id, updated_history)
+            replace_messages(db, user_id, conversation_id, updated_history)
 
             yield serialize_sse_event({"type": "completed_message", "content": accumulated})
 
@@ -227,6 +242,7 @@ async def chat(chat_request: ChatRequest, request: Request):
 
             yield serialize_sse_event({"type": "rag_used", "content": rag_used})
             trace = {
+                "user_id": user_id,
                 "conversation_id": conversation_id,
                 "retrieval_mode": effective_mode,
                 "rag_used": rag_used,

@@ -5,6 +5,7 @@ export default function App() {
   const [messages, setMessages] = useState([]);
   const [isResponding, setIsResponding] = useState(false);
   const [conversationId, setConversationId] = useState("");
+  const [userId, setUserId] = useState("demo-user");
 
   const [traceOnlyCurrentConversation, setTraceOnlyCurrentConversation] = useState(true);
   const [traces, setTraces] = useState([]);
@@ -17,6 +18,7 @@ export default function App() {
     server_sessions: false,
     retrieval_mode: "hybrid",
     retrieval_top_k: 5,
+    auth_required: false,
   });
 
   const [runtimeControls, setRuntimeControls] = useState({
@@ -32,7 +34,9 @@ export default function App() {
         params.set("conversation_id", conversation);
       }
 
-      const res = await fetch(`/traces?${params.toString()}`);
+      const res = await fetch(`/traces?${params.toString()}`, {
+        headers: withAuthHeaders(),
+      });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} ${res.statusText}`);
       }
@@ -46,10 +50,18 @@ export default function App() {
     }
   };
 
+
+  const withAuthHeaders = (base = {}) => ({
+    ...base,
+    "X-User-Id": userId || "anonymous",
+  });
+
   useEffect(() => {
     const loadConfig = async () => {
       try {
-        const res = await fetch("/chat-config");
+        const res = await fetch("/chat-config", {
+          headers: withAuthHeaders(),
+        });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status} ${res.statusText}`);
         }
@@ -61,6 +73,7 @@ export default function App() {
           server_sessions: Boolean(data.server_sessions),
           retrieval_mode: String(data.retrieval_mode || "hybrid"),
           retrieval_top_k: Number(data.retrieval_top_k ?? 5),
+          auth_required: Boolean(data.auth_required),
         };
         setChatConfig(config);
         setRuntimeControls({
@@ -83,7 +96,7 @@ export default function App() {
     try {
       await fetch("/chat/reset", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: withAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ conversation_id: conversationId || undefined }),
       });
     } catch (err) {
@@ -131,7 +144,7 @@ export default function App() {
 
       const response = await fetch("/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: withAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(payload),
       });
 
@@ -248,12 +261,24 @@ export default function App() {
         <div><strong>Server sessions:</strong> {chatConfig.server_sessions ? "Yes" : "No"}</div>
         <div><strong>Retrieval mode:</strong> {chatConfig.retrieval_mode}</div>
         <div><strong>Default Top K:</strong> {chatConfig.retrieval_top_k}</div>
+        <div><strong>User ID:</strong> {userId || "anonymous"}</div>
+        <div><strong>Auth required:</strong> {chatConfig.auth_required ? "Yes" : "No"}</div>
         <div><strong>Conversation ID:</strong> {conversationId || "(not started yet)"}</div>
       </div>
 
       <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: 12, marginBottom: 12, background: "#fff" }}>
         <div style={{ fontWeight: 700, marginBottom: 8 }}>Runtime Controls</div>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+          <label style={{ fontSize: 14 }}>
+            User ID
+            <input
+              type="text"
+              value={userId}
+              onChange={(e) => setUserId(e.target.value)}
+              style={{ marginLeft: 8 }}
+              disabled={isResponding}
+            />
+          </label>
           <label style={{ fontSize: 14 }}>
             Retrieval mode
             <select
