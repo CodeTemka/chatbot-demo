@@ -15,6 +15,7 @@ class SearchHelper:
         openai_client,
         embed_model: str,
         search_api_key: Optional[str] = None,
+        retrieval_mode: str = "hybrid",
     ):
         # If an API key is provided, use it for Azure AI Search auth.
         # Otherwise, fall back to Entra ID (TokenCredential).
@@ -31,6 +32,7 @@ class SearchHelper:
 
         self.openai_client = openai_client
         self.embed_model = embed_model
+        self.retrieval_mode = (retrieval_mode or "hybrid").lower()
 
     def retrieve(self, user_query: str, k: int = 5) -> List[Dict[str, Any]]:
         # 1) Embed user query using same OpenAI client
@@ -47,8 +49,10 @@ class SearchHelper:
             fields="embedding",
         )
 
+        search_text = user_query if self.retrieval_mode == "hybrid" else None
+
         results = self.client.search(
-            search_text=None,
+            search_text=search_text,
             vector_queries=[vector_query],
             select=["token", "source", "title"],  # token required; source/title optional
             top=k,
