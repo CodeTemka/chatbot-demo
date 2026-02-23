@@ -9,6 +9,8 @@ from azure.ai.projects import AIProjectClient
 from azure.identity import DefaultAzureCredential
 from openai import AzureOpenAI
 
+from .db import init_db
+
 
 @contextlib.asynccontextmanager
 async def lifespan(app: fastapi.FastAPI):
@@ -52,6 +54,8 @@ async def lifespan(app: fastapi.FastAPI):
 
     # NEW: API key for Azure AI Search
     search_api_key = os.getenv("AZURE_AI_SEARCH_API_KEY")
+    retrieval_mode = os.getenv("RETRIEVAL_MODE", "hybrid").lower()
+    retrieval_top_k = int(os.getenv("RETRIEVAL_TOP_K", "5"))
 
     search_helper = None
     if search_endpoint and search_index and embed_model:
@@ -62,17 +66,23 @@ async def lifespan(app: fastapi.FastAPI):
             search_api_key=search_api_key,  # NEW: enables AzureKeyCredential path
             openai_client=openai_client,
             embed_model=embed_model,
+            retrieval_mode=retrieval_mode,
         )
 
     app.state.search_helper = search_helper
+    db_path = os.getenv("CHATBOT_DB_PATH", "src/api/data/chatbot.db")
+    app.state.db = init_db(db_path)
     app.state.project_client = project_client
     app.state.openai_client = openai_client
     app.state.chat_model = model
+    app.state.retrieval_mode = retrieval_mode
+    app.state.retrieval_top_k = retrieval_top_k
 
     try:
         yield
     finally:
         project_client.close()
+        app.state.db.close()
 
 
 def create_app():

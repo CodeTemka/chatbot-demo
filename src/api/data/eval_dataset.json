@@ -1,0 +1,20 @@
+[
+  {
+    "id": "company-hq",
+    "question": "Where is the company headquartered?",
+    "expected_keywords": ["headquartered", "office", "location"],
+    "should_abstain": false
+  },
+  {
+    "id": "support-hours",
+    "question": "What are the support hours?",
+    "expected_keywords": ["support", "hours"],
+    "should_abstain": false
+  },
+  {
+    "id": "unknown-policy",
+    "question": "What is your quantum-computing hardware return policy?",
+    "expected_keywords": [],
+    "should_abstain": true
+  }
+]
