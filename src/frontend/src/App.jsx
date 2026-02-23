@@ -78,6 +78,23 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+
+  const clearChat = async () => {
+    try {
+      await fetch("/chat/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation_id: conversationId || undefined }),
+      });
+    } catch (err) {
+      console.warn("Reset endpoint unavailable:", err);
+    } finally {
+      setMessages([]);
+      setConversationId("");
+      loadTraces({ onlyCurrentConversation: false, conversation: "" });
+    }
+  };
+
   const sendMessage = async () => {
     const text = input.trim();
     if (!text || isResponding) return;
@@ -318,46 +335,11 @@ export default function App() {
           Send
         </button>
         <button
-          onClick={async () => {
-            try {
-              await fetch("/chat/reset", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ conversation_id: conversationId || undefined }),
-              });
-            } catch (err) {
-              console.warn("Reset endpoint unavailable:", err);
-            } finally {
-              setMessages([]);
-              setConversationId("");
-              loadTraces({ onlyCurrentConversation: false, conversation: "" });
-            }
-          }}
+          onClick={clearChat}
           disabled={isResponding || messages.length === 0}
           style={{ padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}
         >
-          Clear
-        </button>
-        <button
-          onClick={async () => {
-            try {
-              await fetch("/chat/reset", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ conversation_id: conversationId || undefined }),
-              });
-            } catch (err) {
-              console.warn("Reset endpoint unavailable:", err);
-            } finally {
-              setMessages([]);
-              setConversationId("");
-              loadTraces({ onlyCurrentConversation: false, conversation: "" });
-            }
-          }}
-          disabled={isResponding || messages.length === 0}
-          style={{ padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}
-        >
-          Clear
+          Clear Chat
         </button>
       </div>
 
