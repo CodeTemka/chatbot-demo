@@ -5,6 +5,9 @@ export default function App() {
   const [messages, setMessages] = useState([]);
   const [isResponding, setIsResponding] = useState(false);
   const [conversationId, setConversationId] = useState("");
+  const [traceOnlyCurrentConversation, setTraceOnlyCurrentConversation] = useState(true);
+  const [traces, setTraces] = useState([]);
+  const [traceError, setTraceError] = useState("");
   const [chatConfig, setChatConfig] = useState({
     chat_model: "(loading)",
     rag_available: false,
@@ -12,6 +15,27 @@ export default function App() {
     server_sessions: false,
     retrieval_mode: "unknown",
   });
+
+  const loadTraces = async ({ onlyCurrentConversation = traceOnlyCurrentConversation, conversation = conversationId } = {}) => {
+    try {
+      const params = new URLSearchParams({ limit: "20" });
+      if (onlyCurrentConversation && conversation) {
+        params.set("conversation_id", conversation);
+      }
+
+      const res = await fetch(`/traces?${params.toString()}`);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} ${res.statusText}`);
+      }
+
+      const data = await res.json();
+      setTraces(Array.isArray(data.items) ? data.items : []);
+      setTraceError("");
+    } catch (err) {
+      setTraceError(err.message || "Could not load traces");
+      setTraces([]);
+    }
+  };
 
   useEffect(() => {
     const loadConfig = async () => {
@@ -41,6 +65,8 @@ export default function App() {
     };
 
     loadConfig();
+    loadTraces({ onlyCurrentConversation: false, conversation: "" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const sendMessage = async () => {
@@ -93,6 +119,7 @@ export default function App() {
 
       let buffer = "";
       let accumulated = "";
+      let currentConversationId = conversationId;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -117,7 +144,9 @@ export default function App() {
             }
 
             if (data.type === "conversation_id") {
-              setConversationId(String(data.content || ""));
+              const nextConversationId = String(data.content || "");
+              currentConversationId = nextConversationId;
+              setConversationId(nextConversationId);
             } else if (data.type === "message") {
               accumulated += data.content ?? "";
               setMessages((prev) =>
@@ -153,6 +182,10 @@ export default function App() {
               );
             } else if (data.type === "stream_end") {
               setIsResponding(false);
+              loadTraces({
+                onlyCurrentConversation: traceOnlyCurrentConversation,
+                conversation: currentConversationId,
+              });
             }
           }
 
@@ -176,7 +209,7 @@ export default function App() {
   };
 
   return (
-    <div style={{ maxWidth: 850, margin: "24px auto", fontFamily: "Arial, sans-serif" }}>
+    <div style={{ maxWidth: 980, margin: "24px auto", fontFamily: "Arial, sans-serif" }}>
       <h1>My Chatbot (Streaming + Citations)</h1>
 
       <div
@@ -194,6 +227,7 @@ export default function App() {
         <div><strong>Memory window:</strong> last {chatConfig.chat_history_turns || "?"} user turns</div>
         <div><strong>Server sessions:</strong> {chatConfig.server_sessions ? "Yes" : "No"}</div>
         <div><strong>Retrieval mode:</strong> {chatConfig.retrieval_mode}</div>
+        <div><strong>Conversation ID:</strong> {conversationId || "(not started yet)"}</div>
       </div>
 
       <div
@@ -287,6 +321,7 @@ export default function App() {
             } finally {
               setMessages([]);
               setConversationId("");
+              loadTraces({ onlyCurrentConversation: false, conversation: "" });
             }
           }}
           disabled={isResponding || messages.length === 0}
@@ -295,6 +330,70 @@ export default function App() {
           Clear
         </button>
       </div>
+
+      <details style={{ marginTop: 16, border: "1px solid #ddd", borderRadius: 10, padding: 12, background: "#fff" }}>
+        <summary style={{ fontWeight: 700, cursor: "pointer" }}>Trace Explorer</summary>
+
+        <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 10, marginBottom: 10 }}>
+          <label style={{ fontSize: 14 }}>
+            <input
+              type="checkbox"
+              checked={traceOnlyCurrentConversation}
+              onChange={(e) => setTraceOnlyCurrentConversation(e.target.checked)}
+              style={{ marginRight: 6 }}
+            />
+            Only current conversation
+          </label>
+          <button
+            onClick={() => loadTraces({
+              onlyCurrentConversation: traceOnlyCurrentConversation,
+              conversation: conversationId,
+            })}
+            style={{ padding: "6px 10px", borderRadius: 8, cursor: "pointer" }}
+          >
+            Refresh
+          </button>
+        </div>
+
+        {traceError ? (
+          <div style={{ color: "#b94a48", marginBottom: 8, fontSize: 13 }}>{traceError}</div>
+        ) : null}
+
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
+            <thead>
+              <tr style={{ background: "#f3f6fa" }}>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Time</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Conversation</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Mode</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>RAG used</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Docs</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Citations</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Latency (ms)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {traces.length === 0 ? (
+                <tr>
+                  <td colSpan={7} style={{ padding: 8, color: "#666" }}>No traces yet.</td>
+                </tr>
+              ) : (
+                traces.map((t, idx) => (
+                  <tr key={`${t.conversation_id}-${t.created_at}-${idx}`}>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.created_at || "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0", maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis" }}>{t.conversation_id || "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.retrieval_mode || "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.rag_used ? "Yes" : "No"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.retrieved_docs_count ?? "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.citations_count ?? "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.latency_ms ?? "-"}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
 }
