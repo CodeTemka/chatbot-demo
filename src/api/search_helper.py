@@ -15,9 +15,8 @@ class SearchHelper:
         openai_client,
         embed_model: str,
         search_api_key: Optional[str] = None,
+        retrieval_mode: str = "hybrid",
     ):
-        # If an API key is provided, use it for Azure AI Search auth.
-        # Otherwise, fall back to Entra ID (TokenCredential).
         if search_api_key:
             search_credential = AzureKeyCredential(search_api_key)
         else:
@@ -31,26 +30,28 @@ class SearchHelper:
 
         self.openai_client = openai_client
         self.embed_model = embed_model
+        self.retrieval_mode = (retrieval_mode or "hybrid").lower()
 
-    def retrieve(self, user_query: str, k: int = 5) -> List[Dict[str, Any]]:
-        # 1) Embed user query using same OpenAI client
+    def retrieve(self, user_query: str, k: int = 5, retrieval_mode: Optional[str] = None) -> List[Dict[str, Any]]:
         emb = self.openai_client.embeddings.create(
             model=self.embed_model,
             input=user_query,
         )
         query_vector = emb.data[0].embedding
 
-        # 2) Vector search in Azure AI Search
         vector_query = VectorizedQuery(
             vector=query_vector,
             k_nearest_neighbors=k,
             fields="embedding",
         )
 
+        effective_mode = (retrieval_mode or self.retrieval_mode or "hybrid").lower()
+        search_text = user_query if effective_mode == "hybrid" else None
+
         results = self.client.search(
-            search_text=None,
+            search_text=search_text,
             vector_queries=[vector_query],
-            select=["token", "source", "title"],  # token required; source/title optional
+            select=["token", "source", "title"],
             top=k,
         )
 
@@ -72,7 +73,6 @@ class SearchHelper:
 
     @staticmethod
     def build_citations(docs: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-        # deduplicate by (source,title)
         seen = set()
         out = []
         for d in docs:
