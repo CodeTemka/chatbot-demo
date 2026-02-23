@@ -6,6 +6,7 @@ export default function App() {
   const [isResponding, setIsResponding] = useState(false);
   const [conversationId, setConversationId] = useState("");
   const [userId, setUserId] = useState("demo-user");
+  const [accessToken, setAccessToken] = useState("");
 
   const [traceOnlyCurrentConversation, setTraceOnlyCurrentConversation] = useState(true);
   const [traces, setTraces] = useState([]);
@@ -19,6 +20,7 @@ export default function App() {
     retrieval_mode: "hybrid",
     retrieval_top_k: 5,
     auth_required: false,
+    auth_mode: "dev",
   });
 
   const [runtimeControls, setRuntimeControls] = useState({
@@ -51,10 +53,19 @@ export default function App() {
   };
 
 
-  const withAuthHeaders = (base = {}) => ({
-    ...base,
-    "X-User-Id": userId || "anonymous",
-  });
+  const withAuthHeaders = (base = {}) => {
+    if (accessToken.trim()) {
+      return {
+        ...base,
+        Authorization: `Bearer ${accessToken.trim()}`,
+      };
+    }
+
+    return {
+      ...base,
+      "X-User-Id": userId || "anonymous",
+    };
+  };
 
   useEffect(() => {
     const loadConfig = async () => {
@@ -74,6 +85,7 @@ export default function App() {
           retrieval_mode: String(data.retrieval_mode || "hybrid"),
           retrieval_top_k: Number(data.retrieval_top_k ?? 5),
           auth_required: Boolean(data.auth_required),
+          auth_mode: String(data.auth_mode || "dev"),
         };
         setChatConfig(config);
         setRuntimeControls({
@@ -81,6 +93,18 @@ export default function App() {
           top_k: config.retrieval_top_k,
           history_turns: config.chat_history_turns,
         });
+
+        try {
+          const meRes = await fetch("/me", { headers: withAuthHeaders() });
+          if (meRes.ok) {
+            const me = await meRes.json();
+            if (me.user_id) {
+              setUserId(String(me.user_id));
+            }
+          }
+        } catch {
+          // noop: keep local user id fallback
+        }
       } catch (err) {
         console.warn("Could not load chat config:", err);
       }
@@ -263,6 +287,7 @@ export default function App() {
         <div><strong>Default Top K:</strong> {chatConfig.retrieval_top_k}</div>
         <div><strong>User ID:</strong> {userId || "anonymous"}</div>
         <div><strong>Auth required:</strong> {chatConfig.auth_required ? "Yes" : "No"}</div>
+        <div><strong>Auth mode:</strong> {chatConfig.auth_mode}</div>
         <div><strong>Conversation ID:</strong> {conversationId || "(not started yet)"}</div>
       </div>
 
@@ -276,7 +301,19 @@ export default function App() {
               value={userId}
               onChange={(e) => setUserId(e.target.value)}
               style={{ marginLeft: 8 }}
+              disabled={isResponding || Boolean(accessToken.trim())}
+            />
+          </label>
+
+          <label style={{ fontSize: 14 }}>
+            Access token (optional)
+            <input
+              type="password"
+              value={accessToken}
+              onChange={(e) => setAccessToken(e.target.value)}
+              style={{ marginLeft: 8, width: 260 }}
               disabled={isResponding}
+              placeholder="Paste Entra bearer token"
             />
           </label>
           <label style={{ fontSize: 14 }}>

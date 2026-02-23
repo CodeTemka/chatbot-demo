@@ -9,7 +9,7 @@ from fastapi import Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
-from .auth import get_current_user_id
+from .auth import get_current_user_context, get_current_user_id
 from .db import (
     clear_conversation,
     get_messages,
@@ -76,14 +76,24 @@ async def chat_config(request: Request):
         "retrieval_mode": getattr(request.app.state, "retrieval_mode", "hybrid"),
         "retrieval_top_k": getattr(request.app.state, "retrieval_top_k", 5),
         "auth_required": os.getenv("AUTH_REQUIRED", "false").lower() == "true",
+        "auth_mode": os.getenv("AUTH_MODE", "dev"),
     }
+
+
+
+
+@router.get("/me")
+async def me(request: Request):
+    user = get_current_user_context(request)
+    return user
 
 
 @router.post("/chat/reset")
 async def reset_chat(reset_request: ResetRequest, request: Request):
     conversation_id = (reset_request.conversation_id or "").strip()
     db = request.app.state.db
-    user_id = get_current_user_id(request)
+    user = get_current_user_context(request)
+    user_id = user["user_id"]
 
     if conversation_id:
         clear_conversation(db, user_id, conversation_id)
@@ -94,7 +104,8 @@ async def reset_chat(reset_request: ResetRequest, request: Request):
 @router.get("/traces")
 async def traces(request: Request, limit: int = Query(50, ge=1, le=200), conversation_id: str = ""):
     db = request.app.state.db
-    user_id = get_current_user_id(request)
+    user = get_current_user_context(request)
+    user_id = user["user_id"]
     return {"items": get_recent_traces(db, user_id=user_id, limit=limit, conversation_id=conversation_id.strip())}
 
 
@@ -148,6 +159,18 @@ async def chat(chat_request: ChatRequest, request: Request):
 
     db = request.app.state.db
     user_id = get_current_user_id(request)
+
+    app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
+    app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
+    app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
+
+    effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
+    effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
+    effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
+
+    db = request.app.state.db
+    user = get_current_user_context(request)
+    user_id = user["user_id"]
 
     headers = {
         "Cache-Control": "no-cache",
