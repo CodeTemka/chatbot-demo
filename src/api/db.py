@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 
-SCHEMA = """
+TABLES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversation_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id TEXT NOT NULL DEFAULT 'anonymous',
@@ -26,25 +26,43 @@ CREATE TABLE IF NOT EXISTS chat_traces (
     history_turns INTEGER NOT NULL DEFAULT 8,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
-
-CREATE INDEX IF NOT EXISTS idx_conv_messages_user_conversation_id
-ON conversation_messages(user_id, conversation_id, id);
-
-CREATE INDEX IF NOT EXISTS idx_chat_traces_user_conversation_id
-ON chat_traces(user_id, conversation_id, id);
 """
 
 
+def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return any(row[1] == column for row in rows)
+
+
 def _ensure_columns(conn: sqlite3.Connection) -> None:
-    for table, defaults in {
-        "chat_traces": {"top_k": "5", "history_turns": "8", "user_id": "'anonymous'"},
-        "conversation_messages": {"user_id": "'anonymous'"},
-    }.items():
-        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
-        existing = {row[1] for row in rows}
-        for col, default in defaults.items():
-            if col not in existing:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT NOT NULL DEFAULT {default}" if col == "user_id" else f"ALTER TABLE {table} ADD COLUMN {col} INTEGER NOT NULL DEFAULT {default}")
+    if not _column_exists(conn, "conversation_messages", "user_id"):
+        conn.execute("ALTER TABLE conversation_messages ADD COLUMN user_id TEXT NOT NULL DEFAULT 'anonymous'")
+
+    if not _column_exists(conn, "chat_traces", "user_id"):
+        conn.execute("ALTER TABLE chat_traces ADD COLUMN user_id TEXT NOT NULL DEFAULT 'anonymous'")
+
+    if not _column_exists(conn, "chat_traces", "top_k"):
+        conn.execute("ALTER TABLE chat_traces ADD COLUMN top_k INTEGER NOT NULL DEFAULT 5")
+
+    if not _column_exists(conn, "chat_traces", "history_turns"):
+        conn.execute("ALTER TABLE chat_traces ADD COLUMN history_turns INTEGER NOT NULL DEFAULT 8")
+
+    conn.commit()
+
+
+def _ensure_indexes(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_conv_messages_user_conversation_id
+        ON conversation_messages(user_id, conversation_id, id)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_chat_traces_user_conversation_id
+        ON chat_traces(user_id, conversation_id, id)
+        """
+    )
     conn.commit()
 
 
@@ -52,9 +70,17 @@ def init_db(db_path: str) -> sqlite3.Connection:
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA)
-    _ensure_columns(conn)
+
+    # 1) Ensure tables exist (for fresh DBs)
+    conn.executescript(TABLES_SCHEMA)
     conn.commit()
+
+    # 2) Migrate legacy DBs (older schema missing user_id/top_k/history_turns)
+    _ensure_columns(conn)
+
+    # 3) Create indexes only after required columns exist
+    _ensure_indexes(conn)
+
     return conn
 
 
