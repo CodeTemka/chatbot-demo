@@ -41,6 +41,19 @@ export default function App() {
     assistant_style: "balanced",
   });
 
+  const readJsonResponse = async (res) => {
+    const text = await res.text();
+    if (!text.trim()) {
+      return {};
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      const preview = text.slice(0, 120).replace(/\s+/g, " ").trim();
+      throw new Error(`Expected JSON response but got: ${preview}`);
+    }
+  };
+
   useEffect(() => {
     msalAppRef.current = null;
   }, [entraClientId, entraTenantId]);
@@ -99,7 +112,7 @@ export default function App() {
         throw new Error(`HTTP ${res.status} ${res.statusText}`);
       }
 
-      const data = await res.json();
+      const data = await readJsonResponse(res);
       setConversations(Array.isArray(data.items) ? data.items : []);
       setConversationsError("");
     } catch (err) {
@@ -448,7 +461,7 @@ export default function App() {
         throw new Error(`HTTP ${res.status} ${res.statusText}`);
       }
 
-      const data = await res.json();
+      const data = await readJsonResponse(res);
       const history = Array.isArray(data.messages) ? data.messages : [];
       const hydrated = history.map((m, idx) => ({
         id: `${safeId}-${m.role}-${idx}`,

@@ -10,7 +10,8 @@ export default defineConfig({
       "/chat-config": "http://127.0.0.1:8000",
       "/chat/reset": "http://127.0.0.1:8000",
       "/traces": "http://127.0.0.1:8000",
-      "/me": "http://127.0.0.1:8000"
+      "/me": "http://127.0.0.1:8000",
+      "/conversations": "http://127.0.0.1:8000"
     }
   }
 });
