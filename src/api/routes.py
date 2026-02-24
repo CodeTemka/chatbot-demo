@@ -9,7 +9,7 @@ from fastapi import Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
-from .auth import get_current_user_context, get_current_user_id
+from .auth import get_current_user_context
 from .db import (
     clear_conversation,
     get_messages,
@@ -63,6 +63,22 @@ def clamp_int(value, fallback: int, minimum: int, maximum: int) -> int:
         return fallback
 
     return max(minimum, min(maximum, parsed))
+
+
+def resolve_runtime_chat_settings(request: Request, chat_request: ChatRequest) -> Dict[str, int | str]:
+    app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
+    app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
+    app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
+
+    effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
+    effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
+    effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
+
+    return {
+        "effective_turns": effective_turns,
+        "effective_top_k": effective_top_k,
+        "effective_mode": effective_mode,
+    }
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -124,73 +140,12 @@ async def chat(chat_request: ChatRequest, request: Request):
     openai_client = request.app.state.openai_client
     model = request.app.state.chat_model
     search_helper = getattr(request.app.state, "search_helper", None)
-    max_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
     db = request.app.state.db
-    retrieval_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
+    settings = resolve_runtime_chat_settings(request, chat_request)
+    effective_turns = settings["effective_turns"]
+    effective_top_k = settings["effective_top_k"]
+    effective_mode = settings["effective_mode"]
 
-    app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
-    app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
-    app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
-
-    effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
-    effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
-    effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
-
-    db = request.app.state.db
-
-    app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
-    app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
-    app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
-
-    effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
-    effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
-    effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
-
-    db = request.app.state.db
-
-    app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
-    app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
-    app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
-
-    effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
-    effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
-    effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
-
-    db = request.app.state.db
-    user_id = get_current_user_id(request)
-
-    app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
-    app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
-    app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
-
-    effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
-    effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
-    effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
-
-    db = request.app.state.db
-    user_id = get_current_user_id(request)
-
-    app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
-    app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
-    app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
-
-    effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
-    effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
-    effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
-
-    db = request.app.state.db
-    user = get_current_user_context(request)
-    user_id = user["user_id"]
-
-    app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
-    app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
-    app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
-
-    effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
-    effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
-    effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
-
-    db = request.app.state.db
     user = get_current_user_context(request)
     user_id = user["user_id"]
 
