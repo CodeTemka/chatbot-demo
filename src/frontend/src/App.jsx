@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { PublicClientApplication } from "@azure/msal-browser";
+import { useEffect, useRef, useState } from "react";
 
 export default function App() {
   const [input, setInput] = useState("");
@@ -9,6 +10,7 @@ export default function App() {
   const [accessToken, setAccessToken] = useState("");
   const [authStatus, setAuthStatus] = useState("signed_out");
   const [signedInLabel, setSignedInLabel] = useState("");
+  const msalAppRef = useRef(null);
 
   const entraClientId = import.meta.env.VITE_ENTRA_CLIENT_ID || "";
   const entraTenantId = import.meta.env.VITE_ENTRA_TENANT_ID || "";
@@ -35,16 +37,19 @@ export default function App() {
     history_turns: 8,
   });
 
-  const msalApp = useMemo(() => {
+  useEffect(() => {
+    msalAppRef.current = null;
+  }, [entraClientId, entraTenantId]);
+
+  const getMsalApp = () => {
+    if (msalAppRef.current) {
+      return msalAppRef.current;
+    }
     if (!entraClientId || !entraTenantId) {
       return null;
     }
 
-    if (!window.msal?.PublicClientApplication) {
-      return null;
-    }
-
-    return new window.msal.PublicClientApplication({
+    msalAppRef.current = new PublicClientApplication({
       auth: {
         clientId: entraClientId,
         authority: `https://login.microsoftonline.com/${entraTenantId}`,
@@ -54,7 +59,8 @@ export default function App() {
         cacheLocation: "localStorage",
       },
     });
-  }, [entraClientId, entraTenantId]);
+    return msalAppRef.current;
+  };
 
   const loadTraces = async ({ onlyCurrentConversation = traceOnlyCurrentConversation, conversation = conversationId } = {}) => {
     try {
@@ -138,17 +144,18 @@ export default function App() {
     };
 
     const bootstrapAuth = async () => {
-      if (!msalApp || !entraScope) {
+      const app = getMsalApp();
+      if (!app || !entraScope) {
         return;
       }
 
       try {
-        await msalApp.initialize();
-        await msalApp.handleRedirectPromise();
-        const account = msalApp.getActiveAccount() || msalApp.getAllAccounts()[0];
+        await app.initialize();
+        await app.handleRedirectPromise();
+        const account = app.getActiveAccount() || app.getAllAccounts()[0];
         if (account) {
-          msalApp.setActiveAccount(account);
-          await acquireMsalToken(account);
+          app.setActiveAccount(account);
+          await acquireMsalToken(account, app);
         }
       } catch (err) {
         console.warn("MSAL bootstrap failed:", err);
@@ -178,11 +185,12 @@ export default function App() {
     }
   };
 
-  const acquireMsalToken = async (account) => {
-    if (!msalApp || !entraScope || !account) return;
+  const acquireMsalToken = async (account, appOverride = null) => {
+    const app = appOverride || getMsalApp();
+    if (!app || !entraScope || !account) return;
 
     try {
-      const tokenResult = await msalApp.acquireTokenSilent({
+      const tokenResult = await app.acquireTokenSilent({
         account,
         scopes: [entraScope],
       });
@@ -190,7 +198,7 @@ export default function App() {
       setAuthStatus("signed_in");
       setSignedInLabel(account.username || account.name || account.localAccountId || "entra-user");
     } catch {
-      const tokenResult = await msalApp.acquireTokenPopup({
+      const tokenResult = await app.acquireTokenPopup({
         account,
         scopes: [entraScope],
       });
@@ -201,15 +209,20 @@ export default function App() {
   };
 
   const signInWithEntra = async () => {
-    if (!msalApp || !entraScope) return;
+    const app = getMsalApp();
+    if (!app || !entraScope) {
+      console.warn("Entra sign-in is unavailable. Check Entra env vars and MSAL script load.");
+      setAuthStatus("error");
+      return;
+    }
 
     try {
-      await msalApp.initialize();
-      const login = await msalApp.loginPopup({ scopes: [entraScope] });
-      const account = login.account || msalApp.getActiveAccount() || msalApp.getAllAccounts()[0];
+      await app.initialize();
+      const login = await app.loginPopup({ scopes: [entraScope] });
+      const account = login.account || app.getActiveAccount() || app.getAllAccounts()[0];
       if (account) {
-        msalApp.setActiveAccount(account);
-        await acquireMsalToken(account);
+        app.setActiveAccount(account);
+        await acquireMsalToken(account, app);
       }
     } catch (err) {
       console.warn("Entra sign-in failed:", err);
@@ -218,11 +231,12 @@ export default function App() {
   };
 
   const signOut = async () => {
-    if (msalApp) {
-      const account = msalApp.getActiveAccount() || msalApp.getAllAccounts()[0];
+    const app = getMsalApp();
+    if (app) {
+      const account = app.getActiveAccount() || app.getAllAccounts()[0];
       if (account) {
         try {
-          await msalApp.logoutPopup({ account });
+          await app.logoutPopup({ account });
         } catch {
           // fallback to local clear
         }
@@ -275,7 +289,18 @@ export default function App() {
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status} ${response.statusText}`);
+        const errorText = (await response.text()).trim();
+        let detail = "";
+        if (errorText) {
+          try {
+            const parsed = JSON.parse(errorText);
+            detail = parsed?.detail ? String(parsed.detail) : errorText;
+          } catch {
+            detail = errorText;
+          }
+        }
+        const suffix = detail ? `: ${detail}` : "";
+        throw new Error(`HTTP ${response.status} ${response.statusText}${suffix}`);
       }
 
       if (!response.body) {
@@ -376,6 +401,13 @@ export default function App() {
     }
   };
 
+  const signInDisabledReason = !entraClientId || !entraTenantId
+    ? "Set VITE_ENTRA_CLIENT_ID and VITE_ENTRA_TENANT_ID."
+    : !entraScope
+      ? "Set VITE_ENTRA_SCOPE."
+      : "";
+  const isSignInDisabled = isResponding || Boolean(signInDisabledReason);
+
   return (
     <div style={{ maxWidth: 980, margin: "24px auto", fontFamily: "Arial, sans-serif" }}>
       <h1>My Chatbot (Streaming + Citations)</h1>
@@ -411,8 +443,9 @@ export default function App() {
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <button
               onClick={signInWithEntra}
-              disabled={isResponding || !entraClientId || !entraTenantId}
-              style={{ padding: "6px 10px", borderRadius: 8, cursor: "pointer" }}
+              disabled={isSignInDisabled}
+              title={signInDisabledReason || undefined}
+              style={{ padding: "6px 10px", borderRadius: 8, cursor: isSignInDisabled ? "not-allowed" : "pointer" }}
             >
               Sign in (Entra)
             </button>
@@ -423,6 +456,7 @@ export default function App() {
             >
               Sign out
             </button>
+            {signInDisabledReason ? <span style={{ fontSize: 12, color: "#8a6d3b" }}>{signInDisabledReason}</span> : null}
           </div>
           <label style={{ fontSize: 14 }}>
             Retrieval mode

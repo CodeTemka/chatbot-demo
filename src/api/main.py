@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from azure.ai.projects import AIProjectClient
 from azure.identity import DefaultAzureCredential
 from openai import AzureOpenAI
+from pathlib import Path
 
 from .db import init_db
 
@@ -70,7 +71,10 @@ async def lifespan(app: fastapi.FastAPI):
         )
 
     app.state.search_helper = search_helper
-    db_path = os.getenv("CHATBOT_DB_PATH", "src/api/data/chatbot.db")
+    BASE_DIR = Path(__file__).resolve().parent
+    default_db_path = BASE_DIR / "data" / "chatbot.db"
+
+    db_path = Path(os.getenv("CHATBOT_DB_PATH", default_db_path))
     app.state.db = init_db(db_path)
     app.state.project_client = project_client
     app.state.openai_client = openai_client
@@ -88,7 +92,17 @@ async def lifespan(app: fastapi.FastAPI):
 def create_app():
     # Load .env for local development
     if not os.getenv("RUNNING_IN_PRODUCTION"):
-        load_dotenv(override=True)
+        api_dir = Path(__file__).resolve().parent
+        src_env_path = api_dir.parent / ".env"
+        api_env_path = api_dir / ".env"
+
+        # Load shared app settings first, then api/.env to override auth/runtime values.
+        if src_env_path.exists():
+            load_dotenv(dotenv_path=src_env_path, override=True)
+        if api_env_path.exists():
+            load_dotenv(dotenv_path=api_env_path, override=True)
+        if not src_env_path.exists() and not api_env_path.exists():
+            load_dotenv(override=True)
 
     app = fastapi.FastAPI(lifespan=lifespan)
 

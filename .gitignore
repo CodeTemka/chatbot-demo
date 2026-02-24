@@ -1,4 +1,4 @@
-.env
+.env*
 
 node_modules/
 
@@ -6,3 +6,4 @@ __pycache__/
 
 .venv
 
+chatbot.db
