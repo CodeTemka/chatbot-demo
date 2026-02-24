@@ -20,6 +20,7 @@ from .db import (
     save_trace,
 )
 from .util import ChatRequest, ResetRequest
+from .readiness import build_readiness_payload
 
 router = fastapi.APIRouter()
 templates = Jinja2Templates(directory="api/templates")
@@ -103,6 +104,18 @@ async def home(request: Request):
 async def health():
     return {"status": "ok"}
 
+
+
+
+@router.get("/ready")
+async def ready(request: Request):
+    payload = build_readiness_payload(
+        db=getattr(request.app.state, "db", None),
+        search_helper=getattr(request.app.state, "search_helper", None),
+    )
+
+    status_code = 200 if payload["ready"] else 503
+    return fastapi.responses.JSONResponse(payload, status_code=status_code)
 
 @router.get("/chat-config")
 async def chat_config(request: Request):
