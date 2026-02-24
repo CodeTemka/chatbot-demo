@@ -19,6 +19,8 @@ export default function App() {
   const [traceOnlyCurrentConversation, setTraceOnlyCurrentConversation] = useState(true);
   const [traces, setTraces] = useState([]);
   const [traceError, setTraceError] = useState("");
+  const [conversations, setConversations] = useState([]);
+  const [conversationsError, setConversationsError] = useState("");
 
   const [chatConfig, setChatConfig] = useState({
     chat_model: "(loading)",
@@ -29,12 +31,14 @@ export default function App() {
     retrieval_top_k: 5,
     auth_required: false,
     auth_mode: "dev",
+    assistant_style: "balanced",
   });
 
   const [runtimeControls, setRuntimeControls] = useState({
     retrieval_mode: "hybrid",
     top_k: 5,
     history_turns: 8,
+    assistant_style: "balanced",
   });
 
   useEffect(() => {
@@ -86,6 +90,25 @@ export default function App() {
   };
 
 
+  const loadConversations = async () => {
+    try {
+      const res = await fetch("/conversations?limit=40", {
+        headers: withAuthHeaders(),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} ${res.statusText}`);
+      }
+
+      const data = await res.json();
+      setConversations(Array.isArray(data.items) ? data.items : []);
+      setConversationsError("");
+    } catch (err) {
+      setConversationsError(err.message || "Could not load conversations");
+      setConversations([]);
+    }
+  };
+
+
   const withAuthHeaders = (base = {}) => {
     if (accessToken.trim()) {
       return {
@@ -119,12 +142,14 @@ export default function App() {
           retrieval_top_k: Number(data.retrieval_top_k ?? 5),
           auth_required: Boolean(data.auth_required),
           auth_mode: String(data.auth_mode || "dev"),
+          assistant_style: String(data.assistant_style || "balanced"),
         };
         setChatConfig(config);
         setRuntimeControls({
           retrieval_mode: config.retrieval_mode,
           top_k: config.retrieval_top_k,
           history_turns: config.chat_history_turns,
+          assistant_style: config.assistant_style,
         });
 
         try {
@@ -164,6 +189,7 @@ export default function App() {
 
     bootstrapAuth();
     loadConfig();
+    loadConversations();
     loadTraces({ onlyCurrentConversation: false, conversation: "" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -181,6 +207,7 @@ export default function App() {
     } finally {
       setMessages([]);
       setConversationId("");
+      loadConversations();
       loadTraces({ onlyCurrentConversation: false, conversation: "" });
     }
   };
@@ -279,6 +306,7 @@ export default function App() {
         retrieval_mode: runtimeControls.retrieval_mode,
         top_k: Number(runtimeControls.top_k),
         history_turns: Number(runtimeControls.history_turns),
+        assistant_style: runtimeControls.assistant_style,
         messages: [{ role: "user", content: text }],
       };
 
@@ -375,6 +403,7 @@ export default function App() {
               );
             } else if (data.type === "stream_end") {
               setIsResponding(false);
+              loadConversations();
               loadTraces({
                 onlyCurrentConversation: traceOnlyCurrentConversation,
                 conversation: currentConversationId,
@@ -401,6 +430,42 @@ export default function App() {
     }
   };
 
+  const startNewConversation = () => {
+    setConversationId("");
+    setMessages([]);
+    loadTraces({ onlyCurrentConversation: false, conversation: "" });
+  };
+
+  const openConversation = async (targetConversationId) => {
+    const safeId = String(targetConversationId || "").trim();
+    if (!safeId || isResponding) return;
+
+    try {
+      const res = await fetch(`/conversations/${encodeURIComponent(safeId)}`, {
+        headers: withAuthHeaders(),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} ${res.statusText}`);
+      }
+
+      const data = await res.json();
+      const history = Array.isArray(data.messages) ? data.messages : [];
+      const hydrated = history.map((m, idx) => ({
+        id: `${safeId}-${m.role}-${idx}`,
+        role: m.role,
+        content: m.content,
+        citations: [],
+        ragUsed: false,
+        warning: "",
+      }));
+      setMessages(hydrated);
+      setConversationId(safeId);
+      loadTraces({ onlyCurrentConversation: true, conversation: safeId });
+    } catch (err) {
+      console.warn("Could not open conversation:", err);
+    }
+  };
+
   const signInDisabledReason = !entraClientId || !entraTenantId
     ? "Set VITE_ENTRA_CLIENT_ID and VITE_ENTRA_TENANT_ID."
     : !entraScope
@@ -422,8 +487,50 @@ export default function App() {
         <div><strong>User ID:</strong> {userId || "anonymous"}</div>
         <div><strong>Auth required:</strong> {chatConfig.auth_required ? "Yes" : "No"}</div>
         <div><strong>Auth mode:</strong> {chatConfig.auth_mode}</div>
+        <div><strong>Assistant style:</strong> {chatConfig.assistant_style}</div>
         <div><strong>Auth status:</strong> {authStatus}{signedInLabel ? ` (${signedInLabel})` : ""}</div>
         <div><strong>Conversation ID:</strong> {conversationId || "(not started yet)"}</div>
+      </div>
+
+      <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: 12, marginBottom: 12, background: "#fff" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+          <div style={{ fontWeight: 700 }}>Conversations</div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button onClick={startNewConversation} disabled={isResponding} style={{ padding: "6px 10px", borderRadius: 8, cursor: "pointer" }}>New chat</button>
+            <button onClick={loadConversations} disabled={isResponding} style={{ padding: "6px 10px", borderRadius: 8, cursor: "pointer" }}>Refresh</button>
+          </div>
+        </div>
+        {conversationsError ? <div style={{ color: "#b94a48", fontSize: 13, marginBottom: 8 }}>{conversationsError}</div> : null}
+        <div style={{ display: "grid", gap: 8 }}>
+          {conversations.length === 0 ? (
+            <div style={{ color: "#666", fontSize: 13 }}>No saved conversations yet.</div>
+          ) : (
+            conversations.map((c) => {
+              const active = c.conversation_id === conversationId;
+              return (
+                <button
+                  key={c.conversation_id}
+                  onClick={() => openConversation(c.conversation_id)}
+                  disabled={isResponding}
+                  style={{
+                    textAlign: "left",
+                    padding: "8px 10px",
+                    borderRadius: 8,
+                    border: active ? "1px solid #4285f4" : "1px solid #ddd",
+                    background: active ? "#eef5ff" : "#fafafa",
+                    cursor: "pointer",
+                  }}
+                >
+                  <div style={{ fontSize: 12, color: "#666" }}>{c.last_message_at || "-"}</div>
+                  <div style={{ fontWeight: 700, fontSize: 13 }}>{c.conversation_id}</div>
+                  <div style={{ fontSize: 13, color: "#555", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {(c.last_role || "assistant")}: {c.last_content || "(empty)"}
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
       </div>
 
       <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: 12, marginBottom: 12, background: "#fff" }}>
@@ -496,6 +603,20 @@ export default function App() {
               disabled={isResponding}
             />
           </label>
+
+          <label style={{ fontSize: 14 }}>
+            Assistant style
+            <select
+              value={runtimeControls.assistant_style}
+              onChange={(e) => setRuntimeControls((prev) => ({ ...prev, assistant_style: e.target.value }))}
+              style={{ marginLeft: 8 }}
+              disabled={isResponding}
+            >
+              <option value="balanced">balanced</option>
+              <option value="concise">concise</option>
+              <option value="mentor">mentor</option>
+            </select>
+          </label>
         </div>
       </div>
 
@@ -511,10 +632,16 @@ export default function App() {
                 <div style={{ fontWeight: 700, marginBottom: 4 }}>Citations</div>
                 <ul style={{ margin: 0, paddingLeft: 18 }}>
                   {m.citations.map((c, idx) => (
-                    <li key={`${c.source || "src"}-${c.title || "title"}-${idx}`}>
-                      <span>{c.title || "Untitled"}</span>
-                      {" — "}
-                      <span style={{ color: "#555" }}>{c.source || "unknown"}</span>
+                    <li key={`${c.source || "src"}-${c.title || "title"}-${idx}`} style={{ marginBottom: 6 }}>
+                      <div>
+                        <span>{c.title || "Untitled"}</span>
+                        {" — "}
+                        <span style={{ color: "#555" }}>{c.source || "unknown"}</span>
+                        {c.score !== undefined && c.score !== null ? (
+                          <span style={{ color: "#777" }}>{` (score: ${Number(c.score).toFixed(3)})`}</span>
+                        ) : null}
+                      </div>
+                      {c.snippet ? <div style={{ marginTop: 2, color: "#444" }}>{c.snippet}</div> : null}
                     </li>
                   ))}
                 </ul>

@@ -62,6 +62,7 @@ class SearchHelper:
                     "token": r.get("token", ""),
                     "source": r.get("source", "unknown"),
                     "title": r.get("title", "untitled"),
+                    "score": r.get("@search.score", None),
                 }
             )
         return docs
@@ -72,12 +73,23 @@ class SearchHelper:
         return "\n------\n".join(chunks)
 
     @staticmethod
-    def build_citations(docs: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    def build_citations(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         seen = set()
         out = []
         for d in docs:
             key = (d.get("source", "unknown"), d.get("title", "untitled"))
             if key not in seen:
                 seen.add(key)
-                out.append({"source": key[0], "title": key[1]})
+                snippet = str(d.get("token", "")).strip().replace("\n", " ")
+                if len(snippet) > 220:
+                    snippet = f"{snippet[:217]}..."
+
+                out.append(
+                    {
+                        "source": key[0],
+                        "title": key[1],
+                        "snippet": snippet,
+                        "score": d.get("score"),
+                    }
+                )
         return out

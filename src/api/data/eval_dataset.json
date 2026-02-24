@@ -2,19 +2,41 @@
   {
     "id": "company-hq",
     "question": "Where is the company headquartered?",
-    "expected_keywords": ["headquartered", "office", "location"],
-    "should_abstain": false
+    "expected_keywords": [
+      "headquartered",
+      "office",
+      "location"
+    ],
+    "should_abstain": false,
+    "expected_rag_used": true,
+    "retrieval_mode": "hybrid",
+    "top_k": 5,
+    "assistant_style": "balanced",
+    "min_overall_score": 0.33,
+    "assert_trace": true,
+    "assert_citation_snippets": true
   },
   {
     "id": "support-hours",
     "question": "What are the support hours?",
-    "expected_keywords": ["support", "hours"],
-    "should_abstain": false
+    "expected_keywords": [
+      "support",
+      "hours"
+    ],
+    "should_abstain": false,
+    "expected_rag_used": true,
+    "assistant_style": "concise",
+    "min_keyword_score": 0.5,
+    "assert_trace": true,
+    "assert_citation_snippets": true
   },
   {
     "id": "unknown-policy",
     "question": "What is your quantum-computing hardware return policy?",
     "expected_keywords": [],
-    "should_abstain": true
+    "should_abstain": true,
+    "assistant_style": "mentor",
+    "min_overall_score": 0.33,
+    "assert_trace": true
   }
 ]
