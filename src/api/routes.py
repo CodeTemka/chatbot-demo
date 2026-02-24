@@ -46,13 +46,23 @@ def trim_to_last_turns(messages: List[Dict], max_turns: int) -> List[Dict]:
 
 def normalize_retrieval_mode(value: str, default_mode: str) -> str:
     mode = (value or default_mode or "hybrid").lower().strip()
-    return mode if mode in {"hybrid", "vector"} else default_mode
+    if mode in {"hybrid", "vector"}:
+        return mode
+
+    safe_default = (default_mode or "hybrid").lower().strip()
+    return safe_default if safe_default in {"hybrid", "vector"} else "hybrid"
 
 
 def clamp_int(value, fallback: int, minimum: int, maximum: int) -> int:
     if value is None:
         return fallback
-    return max(minimum, min(maximum, int(value)))
+
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return fallback
+
+    return max(minimum, min(maximum, parsed))
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -159,6 +169,18 @@ async def chat(chat_request: ChatRequest, request: Request):
 
     db = request.app.state.db
     user_id = get_current_user_id(request)
+
+    app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
+    app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
+    app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
+
+    effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
+    effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
+    effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
+
+    db = request.app.state.db
+    user = get_current_user_context(request)
+    user_id = user["user_id"]
 
     app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
     app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")

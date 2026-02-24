@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 export default function App() {
   const [input, setInput] = useState("");
@@ -7,6 +7,12 @@ export default function App() {
   const [conversationId, setConversationId] = useState("");
   const [userId, setUserId] = useState("demo-user");
   const [accessToken, setAccessToken] = useState("");
+  const [authStatus, setAuthStatus] = useState("signed_out");
+  const [signedInLabel, setSignedInLabel] = useState("");
+
+  const entraClientId = import.meta.env.VITE_ENTRA_CLIENT_ID || "";
+  const entraTenantId = import.meta.env.VITE_ENTRA_TENANT_ID || "";
+  const entraScope = import.meta.env.VITE_ENTRA_SCOPE || (entraClientId ? `api://${entraClientId}/access_as_user` : "");
 
   const [traceOnlyCurrentConversation, setTraceOnlyCurrentConversation] = useState(true);
   const [traces, setTraces] = useState([]);
@@ -28,6 +34,27 @@ export default function App() {
     top_k: 5,
     history_turns: 8,
   });
+
+  const msalApp = useMemo(() => {
+    if (!entraClientId || !entraTenantId) {
+      return null;
+    }
+
+    if (!window.msal?.PublicClientApplication) {
+      return null;
+    }
+
+    return new window.msal.PublicClientApplication({
+      auth: {
+        clientId: entraClientId,
+        authority: `https://login.microsoftonline.com/${entraTenantId}`,
+        redirectUri: window.location.origin,
+      },
+      cache: {
+        cacheLocation: "localStorage",
+      },
+    });
+  }, [entraClientId, entraTenantId]);
 
   const loadTraces = async ({ onlyCurrentConversation = traceOnlyCurrentConversation, conversation = conversationId } = {}) => {
     try {
@@ -110,6 +137,25 @@ export default function App() {
       }
     };
 
+    const bootstrapAuth = async () => {
+      if (!msalApp || !entraScope) {
+        return;
+      }
+
+      try {
+        await msalApp.initialize();
+        await msalApp.handleRedirectPromise();
+        const account = msalApp.getActiveAccount() || msalApp.getAllAccounts()[0];
+        if (account) {
+          msalApp.setActiveAccount(account);
+          await acquireMsalToken(account);
+        }
+      } catch (err) {
+        console.warn("MSAL bootstrap failed:", err);
+      }
+    };
+
+    bootstrapAuth();
     loadConfig();
     loadTraces({ onlyCurrentConversation: false, conversation: "" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -130,6 +176,62 @@ export default function App() {
       setConversationId("");
       loadTraces({ onlyCurrentConversation: false, conversation: "" });
     }
+  };
+
+  const acquireMsalToken = async (account) => {
+    if (!msalApp || !entraScope || !account) return;
+
+    try {
+      const tokenResult = await msalApp.acquireTokenSilent({
+        account,
+        scopes: [entraScope],
+      });
+      setAccessToken(tokenResult.accessToken || "");
+      setAuthStatus("signed_in");
+      setSignedInLabel(account.username || account.name || account.localAccountId || "entra-user");
+    } catch {
+      const tokenResult = await msalApp.acquireTokenPopup({
+        account,
+        scopes: [entraScope],
+      });
+      setAccessToken(tokenResult.accessToken || "");
+      setAuthStatus("signed_in");
+      setSignedInLabel(account.username || account.name || account.localAccountId || "entra-user");
+    }
+  };
+
+  const signInWithEntra = async () => {
+    if (!msalApp || !entraScope) return;
+
+    try {
+      await msalApp.initialize();
+      const login = await msalApp.loginPopup({ scopes: [entraScope] });
+      const account = login.account || msalApp.getActiveAccount() || msalApp.getAllAccounts()[0];
+      if (account) {
+        msalApp.setActiveAccount(account);
+        await acquireMsalToken(account);
+      }
+    } catch (err) {
+      console.warn("Entra sign-in failed:", err);
+      setAuthStatus("error");
+    }
+  };
+
+  const signOut = async () => {
+    if (msalApp) {
+      const account = msalApp.getActiveAccount() || msalApp.getAllAccounts()[0];
+      if (account) {
+        try {
+          await msalApp.logoutPopup({ account });
+        } catch {
+          // fallback to local clear
+        }
+      }
+    }
+
+    setAccessToken("");
+    setAuthStatus("signed_out");
+    setSignedInLabel("");
   };
 
   const sendMessage = async () => {
@@ -288,6 +390,7 @@ export default function App() {
         <div><strong>User ID:</strong> {userId || "anonymous"}</div>
         <div><strong>Auth required:</strong> {chatConfig.auth_required ? "Yes" : "No"}</div>
         <div><strong>Auth mode:</strong> {chatConfig.auth_mode}</div>
+        <div><strong>Auth status:</strong> {authStatus}{signedInLabel ? ` (${signedInLabel})` : ""}</div>
         <div><strong>Conversation ID:</strong> {conversationId || "(not started yet)"}</div>
       </div>
 
@@ -301,21 +404,26 @@ export default function App() {
               value={userId}
               onChange={(e) => setUserId(e.target.value)}
               style={{ marginLeft: 8 }}
-              disabled={isResponding || Boolean(accessToken.trim())}
+              disabled={isResponding || Boolean(accessToken.trim()) || authStatus === "signed_in"}
             />
           </label>
 
-          <label style={{ fontSize: 14 }}>
-            Access token (optional)
-            <input
-              type="password"
-              value={accessToken}
-              onChange={(e) => setAccessToken(e.target.value)}
-              style={{ marginLeft: 8, width: 260 }}
-              disabled={isResponding}
-              placeholder="Paste Entra bearer token"
-            />
-          </label>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              onClick={signInWithEntra}
+              disabled={isResponding || !entraClientId || !entraTenantId}
+              style={{ padding: "6px 10px", borderRadius: 8, cursor: "pointer" }}
+            >
+              Sign in (Entra)
+            </button>
+            <button
+              onClick={signOut}
+              disabled={isResponding || (!accessToken && authStatus !== "signed_in")}
+              style={{ padding: "6px 10px", borderRadius: 8, cursor: "pointer" }}
+            >
+              Sign out
+            </button>
+          </div>
           <label style={{ fontSize: 14 }}>
             Retrieval mode
             <select
