@@ -41,6 +41,13 @@ export default function App() {
     assistant_style: "balanced",
   });
 
+  const [systemStatus, setSystemStatus] = useState({
+    ready: null,
+    checks: {},
+    issues: [],
+    error: "",
+  });
+
   const readJsonResponse = async (res) => {
     const text = await res.text();
     if (!text.trim()) {
@@ -136,6 +143,29 @@ export default function App() {
     };
   };
 
+  const loadSystemStatus = async () => {
+    try {
+      const res = await fetch("/ready", {
+        headers: withAuthHeaders(),
+      });
+
+      const data = await readJsonResponse(res);
+      setSystemStatus({
+        ready: Boolean(data.ready),
+        checks: data.checks || {},
+        issues: Array.isArray(data.issues) ? data.issues : [],
+        error: "",
+      });
+    } catch (err) {
+      setSystemStatus({
+        ready: null,
+        checks: {},
+        issues: [],
+        error: err.message || "Could not load /ready diagnostics",
+      });
+    }
+  };
+
   useEffect(() => {
     const loadConfig = async () => {
       try {
@@ -202,6 +232,7 @@ export default function App() {
 
     bootstrapAuth();
     loadConfig();
+    loadSystemStatus();
     loadConversations();
     loadTraces({ onlyCurrentConversation: false, conversation: "" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -503,6 +534,44 @@ export default function App() {
         <div><strong>Assistant style:</strong> {chatConfig.assistant_style}</div>
         <div><strong>Auth status:</strong> {authStatus}{signedInLabel ? ` (${signedInLabel})` : ""}</div>
         <div><strong>Conversation ID:</strong> {conversationId || "(not started yet)"}</div>
+      </div>
+
+      <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: "10px 12px", marginBottom: 12, background: "#fff", fontSize: 14 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <strong>System Status</strong>
+          <button onClick={loadSystemStatus} style={{ padding: "4px 10px", borderRadius: 8, cursor: "pointer" }}>
+            Refresh
+          </button>
+        </div>
+
+        <div>
+          <strong>Ready:</strong>{" "}
+          {systemStatus.ready === null ? "Unknown" : systemStatus.ready ? "Yes" : "No"}
+        </div>
+
+        {systemStatus.error ? <div style={{ color: "#b94a48", marginTop: 6 }}>{systemStatus.error}</div> : null}
+
+        {Object.keys(systemStatus.checks || {}).length > 0 ? (
+          <div style={{ marginTop: 6, color: "#444" }}>
+            <div><strong>Checks</strong></div>
+            <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+              {Object.entries(systemStatus.checks).map(([name, ok]) => (
+                <li key={name}>{name}: {ok ? "ok" : "not ok"}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {Array.isArray(systemStatus.issues) && systemStatus.issues.length > 0 ? (
+          <div style={{ marginTop: 6 }}>
+            <div><strong>Issues</strong></div>
+            <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+              {systemStatus.issues.map((issue, idx) => (
+                <li key={`${issue}-${idx}`} style={{ color: "#b94a48" }}>{issue}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </div>
 
       <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: 12, marginBottom: 12, background: "#fff" }}>
