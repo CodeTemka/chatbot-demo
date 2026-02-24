@@ -14,6 +14,7 @@ class ChatRequest(BaseModel):
     retrieval_mode: Optional[str] = None
     top_k: Optional[int] = None
     history_turns: Optional[int] = None
+    assistant_style: Optional[str] = None
 
 
 class ResetRequest(BaseModel):

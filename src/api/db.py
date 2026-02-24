@@ -177,3 +177,32 @@ def get_recent_traces(conn: sqlite3.Connection, user_id: str, limit: int = 50, c
         }
         for row in rows
     ]
+
+
+def get_conversations(conn: sqlite3.Connection, user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT c.conversation_id, c.last_message_at, m.role AS last_role, m.content AS last_content
+        FROM (
+            SELECT conversation_id, MAX(id) AS max_id, MAX(created_at) AS last_message_at
+            FROM conversation_messages
+            WHERE user_id = ?
+            GROUP BY conversation_id
+            ORDER BY max_id DESC
+            LIMIT ?
+        ) c
+        JOIN conversation_messages m ON m.id = c.max_id
+        ORDER BY c.max_id DESC
+        """,
+        (user_id, limit),
+    ).fetchall()
+
+    return [
+        {
+            "conversation_id": row["conversation_id"],
+            "last_message_at": row["last_message_at"],
+            "last_role": row["last_role"],
+            "last_content": row["last_content"],
+        }
+        for row in rows
+    ]

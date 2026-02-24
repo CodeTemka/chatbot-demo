@@ -14,6 +14,7 @@ from .db import (
     clear_conversation,
     get_messages,
     get_recent_traces,
+    get_conversations,
     replace_messages,
     save_message,
     save_trace,
@@ -65,19 +66,31 @@ def clamp_int(value, fallback: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, parsed))
 
 
+def normalize_assistant_style(value: str, default_style: str) -> str:
+    style = (value or default_style or "balanced").lower().strip()
+    if style in {"concise", "balanced", "mentor"}:
+        return style
+
+    safe_default = (default_style or "balanced").lower().strip()
+    return safe_default if safe_default in {"concise", "balanced", "mentor"} else "balanced"
+
+
 def resolve_runtime_chat_settings(request: Request, chat_request: ChatRequest) -> Dict[str, int | str]:
     app_default_turns = int(os.getenv("CHAT_HISTORY_TURNS", "8"))
     app_default_mode = getattr(request.app.state, "retrieval_mode", "hybrid")
     app_default_top_k = int(getattr(request.app.state, "retrieval_top_k", 5))
+    app_default_style = os.getenv("ASSISTANT_STYLE", "balanced")
 
     effective_turns = clamp_int(chat_request.history_turns, fallback=app_default_turns, minimum=1, maximum=20)
     effective_top_k = clamp_int(chat_request.top_k, fallback=app_default_top_k, minimum=1, maximum=20)
     effective_mode = normalize_retrieval_mode(chat_request.retrieval_mode or "", app_default_mode)
+    effective_style = normalize_assistant_style(chat_request.assistant_style or "", app_default_style)
 
     return {
         "effective_turns": effective_turns,
         "effective_top_k": effective_top_k,
         "effective_mode": effective_mode,
+        "effective_style": effective_style,
     }
 
 
@@ -103,6 +116,7 @@ async def chat_config(request: Request):
         "retrieval_top_k": getattr(request.app.state, "retrieval_top_k", 5),
         "auth_required": os.getenv("AUTH_REQUIRED", "false").lower() == "true",
         "auth_mode": os.getenv("AUTH_MODE", "dev"),
+        "assistant_style": normalize_assistant_style("", os.getenv("ASSISTANT_STYLE", "balanced")),
     }
 
 
@@ -135,6 +149,28 @@ async def traces(request: Request, limit: int = Query(50, ge=1, le=200), convers
     return {"items": get_recent_traces(db, user_id=user_id, limit=limit, conversation_id=conversation_id.strip())}
 
 
+@router.get("/conversations")
+async def conversations(request: Request, limit: int = Query(30, ge=1, le=200)):
+    db = request.app.state.db
+    user = get_current_user_context(request)
+    user_id = user["user_id"]
+    return {"items": get_conversations(db, user_id=user_id, limit=limit)}
+
+
+@router.get("/conversations/{conversation_id}")
+async def conversation_detail(conversation_id: str, request: Request):
+    db = request.app.state.db
+    user = get_current_user_context(request)
+    user_id = user["user_id"]
+
+    safe_conversation_id = (conversation_id or "").strip()
+    if not safe_conversation_id:
+        raise fastapi.HTTPException(status_code=400, detail="conversation_id is required")
+
+    messages = get_messages(db, user_id=user_id, conversation_id=safe_conversation_id)
+    return {"conversation_id": safe_conversation_id, "messages": messages}
+
+
 @router.post("/chat")
 async def chat(chat_request: ChatRequest, request: Request):
     openai_client = request.app.state.openai_client
@@ -145,6 +181,7 @@ async def chat(chat_request: ChatRequest, request: Request):
     effective_turns = settings["effective_turns"]
     effective_top_k = settings["effective_top_k"]
     effective_mode = settings["effective_mode"]
+    effective_style = settings["effective_style"]
 
     user = get_current_user_context(request)
     user_id = user["user_id"]
@@ -193,29 +230,50 @@ async def chat(chat_request: ChatRequest, request: Request):
                     citations = search_helper.build_citations(docs)
                     retrieved_docs_count = len(docs)
 
-                    if context.strip():
+                    min_context_chars = int(os.getenv("MIN_RAG_CONTEXT_CHARS", "120"))
+                    min_docs = int(os.getenv("MIN_RAG_DOCS", "1"))
+                    context_ok = len(context.strip()) >= max(1, min_context_chars)
+                    docs_ok = retrieved_docs_count >= max(1, min_docs)
+
+                    if context_ok and docs_ok:
                         rag_used = True
                     else:
                         rag_used = False
                         context = ""
                         citations = []
+                        reasons = []
+                        if not docs_ok:
+                            reasons.append(f"docs<{min_docs}")
+                        if not context_ok:
+                            reasons.append(f"context_chars<{min_context_chars}")
+                        reason_msg = ", ".join(reasons) if reasons else "weak_context"
+                        yield serialize_sse_event({"type": "rag_warning", "content": f"RAG context too weak, using fallback: {reason_msg}"})
                 except Exception as e:
                     rag_used = False
                     context = ""
                     citations = []
                     yield serialize_sse_event({"type": "rag_warning", "content": f"RAG failed, using fallback: {e}"})
 
+            style_prompts = {
+                "concise": "Keep the answer short and practical (3-5 sentences unless asked for more).",
+                "balanced": "Provide a clear answer with brief explanation and actionable next step.",
+                "mentor": "Teach step-by-step in beginner-friendly language and explain why each step matters.",
+            }
+            style_instruction = style_prompts.get(effective_style, style_prompts["balanced"])
+
             if rag_used:
                 system_prompt = (
                     "You are a helpful assistant. Use ONLY the provided context when answering factual questions. "
                     "If the context is insufficient, clearly say you do not have enough information from the knowledge base. "
                     "Do not invent sources.\n\n"
+                    f"Response style: {effective_style}. {style_instruction}\n\n"
                     f"Context:\n{context}"
                 )
             else:
                 system_prompt = (
                     "You are a helpful assistant. "
-                    "If you don't know the answer, say you don't know and ask the user to provide more details."
+                    "If you don't know the answer, say you don't know and ask the user to provide more details. "
+                    f"Response style: {effective_style}. {style_instruction}"
                 )
 
             model_messages = [{"role": "system", "content": system_prompt}] + history
