@@ -1,9 +1,238 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 export default function App() {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState([]);
   const [isResponding, setIsResponding] = useState(false);
+  const [conversationId, setConversationId] = useState("");
+  const [userId, setUserId] = useState("demo-user");
+  const [accessToken, setAccessToken] = useState("");
+  const [authStatus, setAuthStatus] = useState("signed_out");
+  const [signedInLabel, setSignedInLabel] = useState("");
+
+  const entraClientId = import.meta.env.VITE_ENTRA_CLIENT_ID || "";
+  const entraTenantId = import.meta.env.VITE_ENTRA_TENANT_ID || "";
+  const entraScope = import.meta.env.VITE_ENTRA_SCOPE || (entraClientId ? `api://${entraClientId}/access_as_user` : "");
+
+  const [traceOnlyCurrentConversation, setTraceOnlyCurrentConversation] = useState(true);
+  const [traces, setTraces] = useState([]);
+  const [traceError, setTraceError] = useState("");
+
+  const [chatConfig, setChatConfig] = useState({
+    chat_model: "(loading)",
+    rag_available: false,
+    chat_history_turns: 8,
+    server_sessions: false,
+    retrieval_mode: "hybrid",
+    retrieval_top_k: 5,
+    auth_required: false,
+    auth_mode: "dev",
+  });
+
+  const [runtimeControls, setRuntimeControls] = useState({
+    retrieval_mode: "hybrid",
+    top_k: 5,
+    history_turns: 8,
+  });
+
+  const msalApp = useMemo(() => {
+    if (!entraClientId || !entraTenantId) {
+      return null;
+    }
+
+    if (!window.msal?.PublicClientApplication) {
+      return null;
+    }
+
+    return new window.msal.PublicClientApplication({
+      auth: {
+        clientId: entraClientId,
+        authority: `https://login.microsoftonline.com/${entraTenantId}`,
+        redirectUri: window.location.origin,
+      },
+      cache: {
+        cacheLocation: "localStorage",
+      },
+    });
+  }, [entraClientId, entraTenantId]);
+
+  const loadTraces = async ({ onlyCurrentConversation = traceOnlyCurrentConversation, conversation = conversationId } = {}) => {
+    try {
+      const params = new URLSearchParams({ limit: "20" });
+      if (onlyCurrentConversation && conversation) {
+        params.set("conversation_id", conversation);
+      }
+
+      const res = await fetch(`/traces?${params.toString()}`, {
+        headers: withAuthHeaders(),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} ${res.statusText}`);
+      }
+
+      const data = await res.json();
+      setTraces(Array.isArray(data.items) ? data.items : []);
+      setTraceError("");
+    } catch (err) {
+      setTraceError(err.message || "Could not load traces");
+      setTraces([]);
+    }
+  };
+
+
+  const withAuthHeaders = (base = {}) => {
+    if (accessToken.trim()) {
+      return {
+        ...base,
+        Authorization: `Bearer ${accessToken.trim()}`,
+      };
+    }
+
+    return {
+      ...base,
+      "X-User-Id": userId || "anonymous",
+    };
+  };
+
+  useEffect(() => {
+    const loadConfig = async () => {
+      try {
+        const res = await fetch("/chat-config", {
+          headers: withAuthHeaders(),
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} ${res.statusText}`);
+        }
+        const data = await res.json();
+        const config = {
+          chat_model: data.chat_model ?? "unknown",
+          rag_available: Boolean(data.rag_available),
+          chat_history_turns: Number(data.chat_history_turns ?? 8),
+          server_sessions: Boolean(data.server_sessions),
+          retrieval_mode: String(data.retrieval_mode || "hybrid"),
+          retrieval_top_k: Number(data.retrieval_top_k ?? 5),
+          auth_required: Boolean(data.auth_required),
+          auth_mode: String(data.auth_mode || "dev"),
+        };
+        setChatConfig(config);
+        setRuntimeControls({
+          retrieval_mode: config.retrieval_mode,
+          top_k: config.retrieval_top_k,
+          history_turns: config.chat_history_turns,
+        });
+
+        try {
+          const meRes = await fetch("/me", { headers: withAuthHeaders() });
+          if (meRes.ok) {
+            const me = await meRes.json();
+            if (me.user_id) {
+              setUserId(String(me.user_id));
+            }
+          }
+        } catch {
+          // noop: keep local user id fallback
+        }
+      } catch (err) {
+        console.warn("Could not load chat config:", err);
+      }
+    };
+
+    const bootstrapAuth = async () => {
+      if (!msalApp || !entraScope) {
+        return;
+      }
+
+      try {
+        await msalApp.initialize();
+        await msalApp.handleRedirectPromise();
+        const account = msalApp.getActiveAccount() || msalApp.getAllAccounts()[0];
+        if (account) {
+          msalApp.setActiveAccount(account);
+          await acquireMsalToken(account);
+        }
+      } catch (err) {
+        console.warn("MSAL bootstrap failed:", err);
+      }
+    };
+
+    bootstrapAuth();
+    loadConfig();
+    loadTraces({ onlyCurrentConversation: false, conversation: "" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+
+  const clearChat = async () => {
+    try {
+      await fetch("/chat/reset", {
+        method: "POST",
+        headers: withAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ conversation_id: conversationId || undefined }),
+      });
+    } catch (err) {
+      console.warn("Reset endpoint unavailable:", err);
+    } finally {
+      setMessages([]);
+      setConversationId("");
+      loadTraces({ onlyCurrentConversation: false, conversation: "" });
+    }
+  };
+
+  const acquireMsalToken = async (account) => {
+    if (!msalApp || !entraScope || !account) return;
+
+    try {
+      const tokenResult = await msalApp.acquireTokenSilent({
+        account,
+        scopes: [entraScope],
+      });
+      setAccessToken(tokenResult.accessToken || "");
+      setAuthStatus("signed_in");
+      setSignedInLabel(account.username || account.name || account.localAccountId || "entra-user");
+    } catch {
+      const tokenResult = await msalApp.acquireTokenPopup({
+        account,
+        scopes: [entraScope],
+      });
+      setAccessToken(tokenResult.accessToken || "");
+      setAuthStatus("signed_in");
+      setSignedInLabel(account.username || account.name || account.localAccountId || "entra-user");
+    }
+  };
+
+  const signInWithEntra = async () => {
+    if (!msalApp || !entraScope) return;
+
+    try {
+      await msalApp.initialize();
+      const login = await msalApp.loginPopup({ scopes: [entraScope] });
+      const account = login.account || msalApp.getActiveAccount() || msalApp.getAllAccounts()[0];
+      if (account) {
+        msalApp.setActiveAccount(account);
+        await acquireMsalToken(account);
+      }
+    } catch (err) {
+      console.warn("Entra sign-in failed:", err);
+      setAuthStatus("error");
+    }
+  };
+
+  const signOut = async () => {
+    if (msalApp) {
+      const account = msalApp.getActiveAccount() || msalApp.getAllAccounts()[0];
+      if (account) {
+        try {
+          await msalApp.logoutPopup({ account });
+        } catch {
+          // fallback to local clear
+        }
+      }
+    }
+
+    setAccessToken("");
+    setAuthStatus("signed_out");
+    setSignedInLabel("");
+  };
 
   const sendMessage = async () => {
     const text = input.trim();
@@ -16,13 +245,14 @@ export default function App() {
       citations: [],
     };
 
-    // Add user message + placeholder assistant message
     const assistantId = crypto.randomUUID();
     const assistantPlaceholder = {
       id: assistantId,
       role: "assistant",
       content: "",
       citations: [],
+      ragUsed: false,
+      warning: "",
     };
 
     setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
@@ -31,15 +261,16 @@ export default function App() {
 
     try {
       const payload = {
-        messages: [...messages, userMsg].map((m) => ({
-          role: m.role,
-          content: m.content,
-        })),
+        conversation_id: conversationId || undefined,
+        retrieval_mode: runtimeControls.retrieval_mode,
+        top_k: Number(runtimeControls.top_k),
+        history_turns: Number(runtimeControls.history_turns),
+        messages: [{ role: "user", content: text }],
       };
 
       const response = await fetch("/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: withAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(payload),
       });
 
@@ -56,6 +287,7 @@ export default function App() {
 
       let buffer = "";
       let accumulated = "";
+      let currentConversationId = conversationId;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -63,7 +295,6 @@ export default function App() {
 
         buffer += decoder.decode(value, { stream: true });
 
-        // process stream line-by-line
         let boundary = buffer.indexOf("\n");
         while (boundary !== -1) {
           const line = buffer.slice(0, boundary).trim();
@@ -80,41 +311,49 @@ export default function App() {
               continue;
             }
 
-            // 1) streaming token chunk
-            if (data.type === "message") {
+            if (data.type === "conversation_id") {
+              const nextConversationId = String(data.content || "");
+              currentConversationId = nextConversationId;
+              setConversationId(nextConversationId);
+            } else if (data.type === "message") {
               accumulated += data.content ?? "";
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantId ? { ...m, content: accumulated } : m
                 )
               );
-            }
-
-            // 2) completed message
-            else if (data.type === "completed_message") {
+            } else if (data.type === "completed_message") {
               accumulated = data.content ?? accumulated;
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantId ? { ...m, content: accumulated } : m
                 )
               );
-            }
-
-            // 3) citations event
-            else if (data.type === "citations") {
+            } else if (data.type === "citations") {
               const citations = Array.isArray(data.content) ? data.content : [];
-              console.log("citations:", citations);
-
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantId ? { ...m, citations } : m
                 )
               );
-            }
-
-            // 4) stream end
-            else if (data.type === "stream_end") {
+            } else if (data.type === "rag_used") {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId ? { ...m, ragUsed: Boolean(data.content) } : m
+                )
+              );
+            } else if (data.type === "rag_warning") {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId ? { ...m, warning: data.content ?? "RAG warning" } : m
+                )
+              );
+            } else if (data.type === "stream_end") {
               setIsResponding(false);
+              loadTraces({
+                onlyCurrentConversation: traceOnlyCurrentConversation,
+                conversation: currentConversationId,
+              });
             }
           }
 
@@ -138,36 +377,101 @@ export default function App() {
   };
 
   return (
-    <div style={{ maxWidth: 850, margin: "24px auto", fontFamily: "Arial, sans-serif" }}>
+    <div style={{ maxWidth: 980, margin: "24px auto", fontFamily: "Arial, sans-serif" }}>
       <h1>My Chatbot (Streaming + Citations)</h1>
 
-      <div
-        style={{
-          border: "1px solid #ddd",
-          borderRadius: 10,
-          padding: 12,
-          minHeight: 320,
-          background: "#fafafa",
-        }}
-      >
+      <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: "10px 12px", marginBottom: 12, background: "#f7fbff", fontSize: 14 }}>
+        <div><strong>Model:</strong> {chatConfig.chat_model}</div>
+        <div><strong>RAG configured:</strong> {chatConfig.rag_available ? "Yes" : "No"}</div>
+        <div><strong>Memory window:</strong> last {chatConfig.chat_history_turns || "?"} user turns</div>
+        <div><strong>Server sessions:</strong> {chatConfig.server_sessions ? "Yes" : "No"}</div>
+        <div><strong>Retrieval mode:</strong> {chatConfig.retrieval_mode}</div>
+        <div><strong>Default Top K:</strong> {chatConfig.retrieval_top_k}</div>
+        <div><strong>User ID:</strong> {userId || "anonymous"}</div>
+        <div><strong>Auth required:</strong> {chatConfig.auth_required ? "Yes" : "No"}</div>
+        <div><strong>Auth mode:</strong> {chatConfig.auth_mode}</div>
+        <div><strong>Auth status:</strong> {authStatus}{signedInLabel ? ` (${signedInLabel})` : ""}</div>
+        <div><strong>Conversation ID:</strong> {conversationId || "(not started yet)"}</div>
+      </div>
+
+      <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: 12, marginBottom: 12, background: "#fff" }}>
+        <div style={{ fontWeight: 700, marginBottom: 8 }}>Runtime Controls</div>
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+          <label style={{ fontSize: 14 }}>
+            User ID
+            <input
+              type="text"
+              value={userId}
+              onChange={(e) => setUserId(e.target.value)}
+              style={{ marginLeft: 8 }}
+              disabled={isResponding || Boolean(accessToken.trim()) || authStatus === "signed_in"}
+            />
+          </label>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              onClick={signInWithEntra}
+              disabled={isResponding || !entraClientId || !entraTenantId}
+              style={{ padding: "6px 10px", borderRadius: 8, cursor: "pointer" }}
+            >
+              Sign in (Entra)
+            </button>
+            <button
+              onClick={signOut}
+              disabled={isResponding || (!accessToken && authStatus !== "signed_in")}
+              style={{ padding: "6px 10px", borderRadius: 8, cursor: "pointer" }}
+            >
+              Sign out
+            </button>
+          </div>
+          <label style={{ fontSize: 14 }}>
+            Retrieval mode
+            <select
+              value={runtimeControls.retrieval_mode}
+              onChange={(e) => setRuntimeControls((prev) => ({ ...prev, retrieval_mode: e.target.value }))}
+              style={{ marginLeft: 8 }}
+              disabled={isResponding}
+            >
+              <option value="hybrid">hybrid</option>
+              <option value="vector">vector</option>
+            </select>
+          </label>
+
+          <label style={{ fontSize: 14 }}>
+            Top K
+            <input
+              type="number"
+              min={1}
+              max={20}
+              value={runtimeControls.top_k}
+              onChange={(e) => setRuntimeControls((prev) => ({ ...prev, top_k: e.target.value }))}
+              style={{ width: 70, marginLeft: 8 }}
+              disabled={isResponding}
+            />
+          </label>
+
+          <label style={{ fontSize: 14 }}>
+            History turns
+            <input
+              type="number"
+              min={1}
+              max={20}
+              value={runtimeControls.history_turns}
+              onChange={(e) => setRuntimeControls((prev) => ({ ...prev, history_turns: e.target.value }))}
+              style={{ width: 70, marginLeft: 8 }}
+              disabled={isResponding}
+            />
+          </label>
+        </div>
+      </div>
+
+      <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: 12, minHeight: 320, background: "#fafafa" }}>
         {messages.map((m) => (
-          <div
-            key={m.id}
-            style={{
-              margin: "10px 0",
-              padding: "10px 12px",
-              borderRadius: 8,
-              background: m.role === "user" ? "#e8f2ff" : "#fff",
-              border: "1px solid #eee",
-            }}
-          >
-            <div style={{ fontWeight: 700, marginBottom: 6 }}>
-              {m.role === "user" ? "You" : "Assistant"}
-            </div>
-
+          <div key={m.id} style={{ margin: "10px 0", padding: "10px 12px", borderRadius: 8, background: m.role === "user" ? "#e8f2ff" : "#fff", border: "1px solid #eee" }}>
+            <div style={{ fontWeight: 700, marginBottom: 6 }}>{m.role === "user" ? "You" : "Assistant"}</div>
             <div style={{ whiteSpace: "pre-wrap" }}>{m.content}</div>
-
-            {/* Render citations if present */}
+            {m.role === "assistant" && m.warning ? <div style={{ marginTop: 8, color: "#8a6d3b", fontSize: 13 }}>{m.warning}</div> : null}
+            {m.role === "assistant" && <div style={{ marginTop: 8, fontSize: 12, color: "#666" }}>Retrieval used: {m.ragUsed ? "Yes" : "No"}</div>}
             {m.role === "assistant" && Array.isArray(m.citations) && m.citations.length > 0 && (
               <div style={{ marginTop: 10, fontSize: 13 }}>
                 <div style={{ fontWeight: 700, marginBottom: 4 }}>Citations</div>
@@ -185,11 +489,7 @@ export default function App() {
           </div>
         ))}
 
-        {isResponding && (
-          <div style={{ color: "#666", fontStyle: "italic", marginTop: 8 }}>
-            Assistant is typing...
-          </div>
-        )}
+        {isResponding && <div style={{ color: "#666", fontStyle: "italic", marginTop: 8 }}>Assistant is typing...</div>}
       </div>
 
       <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
@@ -201,14 +501,80 @@ export default function App() {
           onKeyDown={(e) => e.key === "Enter" && sendMessage()}
           disabled={isResponding}
         />
-        <button
-          onClick={sendMessage}
-          disabled={isResponding}
-          style={{ padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}
-        >
+        <button onClick={sendMessage} disabled={isResponding} style={{ padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}>
           Send
         </button>
+        <button
+          onClick={clearChat}
+          disabled={isResponding || messages.length === 0}
+          style={{ padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}
+        >
+          Clear Chat
+        </button>
       </div>
+
+      <details style={{ marginTop: 16, border: "1px solid #ddd", borderRadius: 10, padding: 12, background: "#fff" }}>
+        <summary style={{ fontWeight: 700, cursor: "pointer" }}>Trace Explorer</summary>
+
+        <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 10, marginBottom: 10 }}>
+          <label style={{ fontSize: 14 }}>
+            <input
+              type="checkbox"
+              checked={traceOnlyCurrentConversation}
+              onChange={(e) => setTraceOnlyCurrentConversation(e.target.checked)}
+              style={{ marginRight: 6 }}
+            />
+            Only current conversation
+          </label>
+          <button
+            onClick={() => loadTraces({ onlyCurrentConversation: traceOnlyCurrentConversation, conversation: conversationId })}
+            style={{ padding: "6px 10px", borderRadius: 8, cursor: "pointer" }}
+          >
+            Refresh
+          </button>
+        </div>
+
+        {traceError ? <div style={{ color: "#b94a48", marginBottom: 8, fontSize: 13 }}>{traceError}</div> : null}
+
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
+            <thead>
+              <tr style={{ background: "#f3f6fa" }}>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Time</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Conversation</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Mode</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Top K</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>History turns</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>RAG used</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Docs</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Citations</th>
+                <th style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #ddd" }}>Latency (ms)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {traces.length === 0 ? (
+                <tr>
+                  <td colSpan={9} style={{ padding: 8, color: "#666" }}>No traces yet.</td>
+                </tr>
+              ) : (
+                traces.map((t, idx) => (
+                  <tr key={`${t.conversation_id}-${t.created_at}-${idx}`}>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.created_at || "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0", maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis" }}>{t.conversation_id || "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.retrieval_mode || "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.top_k ?? "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.history_turns ?? "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.rag_used ? "Yes" : "No"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.retrieved_docs_count ?? "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.citations_count ?? "-"}</td>
+                    <td style={{ padding: 8, borderBottom: "1px solid #f0f0f0" }}>{t.latency_ms ?? "-"}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
 }
