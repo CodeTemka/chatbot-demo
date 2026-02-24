@@ -11,6 +11,7 @@ export default function App() {
   const [authStatus, setAuthStatus] = useState("signed_out");
   const [signedInLabel, setSignedInLabel] = useState("");
   const msalAppRef = useRef(null);
+  const streamAbortRef = useRef(null);
 
   const entraClientId = import.meta.env.VITE_ENTRA_CLIENT_ID || "";
   const entraTenantId = import.meta.env.VITE_ENTRA_TENANT_ID || "";
@@ -64,6 +65,14 @@ export default function App() {
   useEffect(() => {
     msalAppRef.current = null;
   }, [entraClientId, entraTenantId]);
+
+  useEffect(() => {
+    return () => {
+      if (streamAbortRef.current) {
+        streamAbortRef.current.abort();
+      }
+    };
+  }, []);
 
   const getMsalApp = () => {
     if (msalAppRef.current) {
@@ -344,6 +353,9 @@ export default function App() {
     setInput("");
     setIsResponding(true);
 
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
     try {
       const payload = {
         conversation_id: conversationId || undefined,
@@ -358,6 +370,7 @@ export default function App() {
         method: "POST",
         headers: withAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
 
       if (!response.ok) {
@@ -459,6 +472,20 @@ export default function App() {
         }
       }
     } catch (err) {
+      if (err?.name === "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                ...m,
+                content: m.content?.trim() ? `${m.content}\n\n[Response stopped by user]` : "[Response stopped by user]",
+              }
+              : m
+          )
+        );
+        return;
+      }
+
       console.error(err);
 
       setMessages((prev) =>
@@ -470,7 +497,14 @@ export default function App() {
       );
       setIsResponding(false);
     } finally {
+      streamAbortRef.current = null;
       setIsResponding(false);
+    }
+  };
+
+  const stopResponse = () => {
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
     }
   };
 
@@ -746,6 +780,13 @@ export default function App() {
         />
         <button onClick={sendMessage} disabled={isResponding} style={{ padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}>
           Send
+        </button>
+        <button
+          onClick={stopResponse}
+          disabled={!isResponding}
+          style={{ padding: "10px 16px", borderRadius: 8, cursor: isResponding ? "pointer" : "not-allowed" }}
+        >
+          Stop
         </button>
         <button
           onClick={clearChat}
