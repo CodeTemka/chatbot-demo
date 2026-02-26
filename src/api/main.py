@@ -1,5 +1,6 @@
 import contextlib
 import os
+from pathlib import Path
 
 import fastapi
 from dotenv import load_dotenv
@@ -8,7 +9,6 @@ from fastapi.staticfiles import StaticFiles
 from azure.ai.projects import AIProjectClient
 from azure.identity import DefaultAzureCredential
 from openai import AzureOpenAI
-from pathlib import Path
 
 from .db import init_db
 
@@ -90,9 +90,11 @@ async def lifespan(app: fastapi.FastAPI):
 
 
 def create_app():
+    api_dir = Path(__file__).resolve().parent
+    src_dir = api_dir.parent
+
     # Load .env for local development
     if not os.getenv("RUNNING_IN_PRODUCTION"):
-        api_dir = Path(__file__).resolve().parent
         src_env_path = api_dir.parent / ".env"
         api_env_path = api_dir / ".env"
 
@@ -106,10 +108,26 @@ def create_app():
 
     app = fastapi.FastAPI(lifespan=lifespan)
 
-    # Optional: if you serve any static assets
-    app.mount("/static", StaticFiles(directory="api/static"), name="static")
+    backend_static_dir = api_dir / "static"
+    app.mount("/static", StaticFiles(directory=str(backend_static_dir)), name="static")
+
+    frontend_dist_dir = src_dir / "frontend" / "dist"
+    frontend_assets_dir = frontend_dist_dir / "assets"
+    frontend_index_path = frontend_dist_dir / "index.html"
+    serve_frontend_dist = os.getenv("SERVE_FRONTEND_DIST", "false").lower() == "true"
+    frontend_dist_ready = serve_frontend_dist and frontend_assets_dir.exists() and frontend_index_path.exists()
+
+    app.state.serve_frontend_dist = frontend_dist_ready
+    app.state.frontend_index_path = frontend_index_path
+
+    if frontend_dist_ready:
+        app.mount("/assets", StaticFiles(directory=str(frontend_assets_dir)), name="frontend-assets")
 
     from . import routes
     app.include_router(routes.router)
 
     return app
+
+
+# Gunicorn entrypoint (for Docker/prod): `api.main:app`
+app = create_app()

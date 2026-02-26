@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+
+name: chatbot-demo
+requiredVersions:
+  azd: ">=1.14.0"
+
+services:
+  api:
+    project: .
+    language: docker
+    host: containerapp
+    docker:
+      path: ./Dockerfile
+      context: .
+      remoteBuild: false
+
+pipeline:
+  variables:
+    - AZURE_CONTAINER_REGISTRY_NAME
+    - AZURE_CONTAINER_REGISTRY_ENDPOINT
+    - AZURE_CONTAINER_ENVIRONMENT_NAME
+    - SERVICE_API_NAME
+    - SERVICE_API_URI
+    - SERVICE_API_IDENTITY_PRINCIPAL_ID
+    - AZURE_EXISTING_AIPROJECT_RESOURCE_ID
+    - AZURE_OPENAI_RESOURCE_ID
+    - AZURE_AI_SEARCH_RESOURCE_ID

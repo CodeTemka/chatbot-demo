@@ -1,0 +1,90 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environmentName": {
+      "value": "${AZURE_ENV_NAME}"
+    },
+    "location": {
+      "value": "${AZURE_LOCATION}"
+    },
+    "containerRegistryName": {
+      "value": "${AZURE_CONTAINER_REGISTRY_NAME}"
+    },
+    "containerEnvironmentName": {
+      "value": "${AZURE_CONTAINER_ENVIRONMENT_NAME}"
+    },
+    "containerAppName": {
+      "value": "${SERVICE_API_NAME}"
+    },
+    "logAnalyticsWorkspaceName": {
+      "value": "${AZURE_LOG_ANALYTICS_WORKSPACE_NAME}"
+    },
+    "projectEndpoint": {
+      "value": "${PROJECT_ENDPOINT}"
+    },
+    "chatDeploymentName": {
+      "value": "${AZURE_AI_CHAT_DEPLOYMENT_NAME}"
+    },
+    "openAIApiVersion": {
+      "value": "${OPENAI_API_VERSION=2024-10-21}"
+    },
+    "chatbotDbPath": {
+      "value": "${CHATBOT_DB_PATH=/tmp/chatbot.db}"
+    },
+    "retrievalMode": {
+      "value": "${RETRIEVAL_MODE=hybrid}"
+    },
+    "retrievalTopK": {
+      "value": "${RETRIEVAL_TOP_K=5}"
+    },
+    "chatHistoryTurns": {
+      "value": "${CHAT_HISTORY_TURNS=8}"
+    },
+    "assistantStyle": {
+      "value": "${ASSISTANT_STYLE=balanced}"
+    },
+    "authRequired": {
+      "value": "${AUTH_REQUIRED=false}"
+    },
+    "authMode": {
+      "value": "${AUTH_MODE=dev}"
+    },
+    "serveFrontendDist": {
+      "value": "${SERVE_FRONTEND_DIST=true}"
+    },
+    "aiSearchEndpoint": {
+      "value": "${AZURE_AI_SEARCH_ENDPOINT}"
+    },
+    "aiSearchIndexName": {
+      "value": "${AZURE_AI_SEARCH_INDEX_NAME}"
+    },
+    "embedDeploymentName": {
+      "value": "${AZURE_AI_EMBED_DEPLOYMENT_NAME}"
+    },
+    "azureOpenAiEndpoint": {
+      "value": "${AZURE_OPENAI_ENDPOINT}"
+    },
+    "azureOpenAiApiKey": {
+      "value": "${AZURE_OPENAI_API_KEY}"
+    },
+    "aiSearchApiKey": {
+      "value": "${AZURE_AI_SEARCH_API_KEY}"
+    },
+    "azureTenantId": {
+      "value": "${AZURE_TENANT_ID}"
+    },
+    "azureClientId": {
+      "value": "${AZURE_CLIENT_ID}"
+    },
+    "aiProjectResourceId": {
+      "value": "${AZURE_EXISTING_AIPROJECT_RESOURCE_ID}"
+    },
+    "azureOpenAiResourceId": {
+      "value": "${AZURE_OPENAI_RESOURCE_ID}"
+    },
+    "aiSearchServiceResourceId": {
+      "value": "${AZURE_AI_SEARCH_RESOURCE_ID}"
+    }
+  }
+}

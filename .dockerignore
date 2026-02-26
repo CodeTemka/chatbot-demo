@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+**/__pycache__
+*.pyc
+*.pyo
+
+src/frontend/node_modules
+src/frontend/dist
+
+src/.env
+src/api/.env
+src/frontend/.env.local
+
+*.db

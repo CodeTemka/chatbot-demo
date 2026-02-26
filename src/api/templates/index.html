@@ -1,26 +1,364 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>My First Chatbot</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chatbot Backend Playground</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+      }
+
+      body {
+        margin: 0;
+        background: #f3f6fb;
+        color: #14213d;
+      }
+
+      main {
+        max-width: 900px;
+        margin: 24px auto;
+        padding: 20px;
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: 1.7rem;
+      }
+
+      p {
+        margin: 0 0 14px;
+      }
+
+      .panel {
+        background: #ffffff;
+        border: 1px solid #dfe5ef;
+        border-radius: 10px;
+        padding: 14px;
+        margin-bottom: 12px;
+      }
+
+      .grid {
+        display: grid;
+        gap: 10px;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      }
+
+      label {
+        display: block;
+        font-size: 0.92rem;
+        font-weight: 600;
+      }
+
+      input,
+      textarea,
+      button {
+        font: inherit;
+      }
+
+      input,
+      textarea {
+        width: 100%;
+        margin-top: 6px;
+        box-sizing: border-box;
+        border: 1px solid #c8d2e1;
+        border-radius: 8px;
+        padding: 8px;
+        background: #fff;
+      }
+
+      textarea {
+        min-height: 110px;
+        resize: vertical;
+      }
+
+      .actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      button {
+        border: 1px solid #c8d2e1;
+        border-radius: 8px;
+        background: #ffffff;
+        color: #14213d;
+        padding: 8px 12px;
+        cursor: pointer;
+      }
+
+      button.primary {
+        background: #1e5bb8;
+        border-color: #1e5bb8;
+        color: #ffffff;
+      }
+
+      button:disabled {
+        opacity: 0.65;
+        cursor: not-allowed;
+      }
+
+      .status {
+        font-size: 0.9rem;
+        margin-top: 8px;
+      }
+
+      pre {
+        margin: 0;
+        white-space: pre-wrap;
+        background: #f7f9fc;
+        border: 1px solid #e3e9f3;
+        border-radius: 8px;
+        padding: 10px;
+        min-height: 70px;
+        overflow-x: auto;
+      }
+
+      .small {
+        font-size: 0.86rem;
+        color: #465a77;
+      }
+    </style>
   </head>
   <body>
-    <h1>My First Chatbot</h1>
-    <input id="msg" placeholder="Type message..." />
-    <button onclick="sendMsg()">Send</button>
-    <pre id="out"></pre>
+    <main>
+      <h1>Chatbot Backend Playground</h1>
+      <p class="small">
+        This page streams from <code>POST /chat</code>. It is a quick backend smoke test when the React app is not running.
+      </p>
+
+      <section class="panel">
+        <div class="grid">
+          <label>
+            User ID header (<code>X-User-Id</code>)
+            <input id="userIdInput" type="text" value="demo-user" />
+          </label>
+          <label>
+            Conversation ID (optional)
+            <input id="conversationIdInput" type="text" placeholder="Auto-generated on first message" />
+          </label>
+        </div>
+        <label style="margin-top: 10px;">
+          Message
+          <textarea id="messageInput" placeholder="Type your question and press Send..."></textarea>
+        </label>
+
+        <div class="actions" style="margin-top: 10px;">
+          <button id="sendButton" class="primary">Send</button>
+          <button id="stopButton" disabled>Stop</button>
+          <button id="resetButton">Reset conversation</button>
+          <button id="clearLogButton">Clear log</button>
+        </div>
+        <div id="statusText" class="status">Status: idle</div>
+      </section>
+
+      <section class="panel">
+        <strong>Latest assistant answer</strong>
+        <pre id="assistantOutput"></pre>
+      </section>
+
+      <section class="panel">
+        <strong>Citations</strong>
+        <pre id="citationsOutput">[]</pre>
+      </section>
+
+      <section class="panel">
+        <strong>Event log</strong>
+        <pre id="eventLog"></pre>
+      </section>
+    </main>
 
     <script>
-      async function sendMsg() {
-        const msg = document.getElementById("msg").value;
-        const res = await fetch("/chat", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({ messages: [{ role: "user", content: msg }] })
-        });
-        const data = await res.json();
-        document.getElementById("out").textContent = data.answer;
+      const messageInput = document.getElementById("messageInput");
+      const userIdInput = document.getElementById("userIdInput");
+      const conversationIdInput = document.getElementById("conversationIdInput");
+      const sendButton = document.getElementById("sendButton");
+      const stopButton = document.getElementById("stopButton");
+      const resetButton = document.getElementById("resetButton");
+      const clearLogButton = document.getElementById("clearLogButton");
+      const assistantOutput = document.getElementById("assistantOutput");
+      const citationsOutput = document.getElementById("citationsOutput");
+      const eventLog = document.getElementById("eventLog");
+      const statusText = document.getElementById("statusText");
+
+      let activeController = null;
+
+      function withAuthHeaders(baseHeaders) {
+        const userId = String(userIdInput.value || "").trim();
+        const headers = { ...(baseHeaders || {}) };
+        if (userId) {
+          headers["X-User-Id"] = userId;
+        }
+        return headers;
       }
+
+      function logLine(text) {
+        const nextLine = `${new Date().toLocaleTimeString()} | ${text}`;
+        eventLog.textContent = eventLog.textContent
+          ? `${eventLog.textContent}\n${nextLine}`
+          : nextLine;
+      }
+
+      function setBusy(isBusy) {
+        sendButton.disabled = isBusy;
+        stopButton.disabled = !isBusy;
+        resetButton.disabled = isBusy;
+      }
+
+      async function sendMessage() {
+        const message = String(messageInput.value || "").trim();
+        if (!message || activeController) {
+          return;
+        }
+
+        assistantOutput.textContent = "";
+        citationsOutput.textContent = "[]";
+        statusText.textContent = "Status: waiting for stream...";
+        setBusy(true);
+
+        const payload = {
+          messages: [{ role: "user", content: message }],
+        };
+
+        const existingConversationId = String(conversationIdInput.value || "").trim();
+        if (existingConversationId) {
+          payload.conversation_id = existingConversationId;
+        }
+
+        const controller = new AbortController();
+        activeController = controller;
+
+        try {
+          const response = await fetch("/chat", {
+            method: "POST",
+            headers: withAuthHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify(payload),
+            signal: controller.signal,
+          });
+
+          if (!response.ok) {
+            const errorBody = await response.text();
+            throw new Error(`HTTP ${response.status} ${response.statusText}: ${errorBody}`);
+          }
+          if (!response.body) {
+            throw new Error("Response body is empty");
+          }
+
+          logLine("Started stream.");
+          statusText.textContent = "Status: streaming...";
+
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          let answer = "";
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+              break;
+            }
+
+            buffer += decoder.decode(value, { stream: true });
+            let newlineIndex = buffer.indexOf("\n");
+
+            while (newlineIndex !== -1) {
+              const line = buffer.slice(0, newlineIndex).trim();
+              buffer = buffer.slice(newlineIndex + 1);
+
+              if (line.startsWith("data: ")) {
+                const jsonPayload = line.slice(6);
+                let event = null;
+                try {
+                  event = JSON.parse(jsonPayload);
+                } catch {
+                  newlineIndex = buffer.indexOf("\n");
+                  continue;
+                }
+
+                if (event.type === "conversation_id") {
+                  conversationIdInput.value = String(event.content || "");
+                  logLine(`Conversation id: ${conversationIdInput.value}`);
+                } else if (event.type === "message") {
+                  answer += String(event.content || "");
+                  assistantOutput.textContent = answer;
+                } else if (event.type === "completed_message") {
+                  answer = String(event.content || answer);
+                  assistantOutput.textContent = answer;
+                } else if (event.type === "citations") {
+                  const citations = Array.isArray(event.content) ? event.content : [];
+                  citationsOutput.textContent = JSON.stringify(citations, null, 2);
+                } else if (event.type === "rag_warning") {
+                  logLine(`RAG warning: ${String(event.content || "")}`);
+                } else if (event.type === "trace") {
+                  const trace = event.content || {};
+                  const latency = trace.latency_ms !== undefined ? `${trace.latency_ms}ms` : "n/a";
+                  logLine(`Trace: rag_used=${Boolean(trace.rag_used)}, latency=${latency}`);
+                } else if (event.type === "stream_end") {
+                  logLine("Stream ended.");
+                  statusText.textContent = "Status: stream complete";
+                }
+              }
+
+              newlineIndex = buffer.indexOf("\n");
+            }
+          }
+        } catch (err) {
+          const isAbort = err && err.name === "AbortError";
+          if (isAbort) {
+            logLine("Stream stopped by user.");
+            statusText.textContent = "Status: stopped";
+          } else {
+            const messageText = err && err.message ? err.message : String(err);
+            logLine(`Error: ${messageText}`);
+            statusText.textContent = `Status: error`;
+            assistantOutput.textContent = `Error: ${messageText}`;
+          }
+        } finally {
+          activeController = null;
+          setBusy(false);
+        }
+      }
+
+      async function resetConversation() {
+        const conversationId = String(conversationIdInput.value || "").trim();
+        if (!conversationId) {
+          logLine("No conversation id to reset.");
+          return;
+        }
+
+        try {
+          await fetch("/chat/reset", {
+            method: "POST",
+            headers: withAuthHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ conversation_id: conversationId }),
+          });
+          conversationIdInput.value = "";
+          assistantOutput.textContent = "";
+          citationsOutput.textContent = "[]";
+          logLine("Conversation reset.");
+        } catch (err) {
+          const messageText = err && err.message ? err.message : String(err);
+          logLine(`Reset failed: ${messageText}`);
+        }
+      }
+
+      sendButton.addEventListener("click", sendMessage);
+      stopButton.addEventListener("click", () => {
+        if (activeController) {
+          activeController.abort();
+        }
+      });
+      resetButton.addEventListener("click", resetConversation);
+      clearLogButton.addEventListener("click", () => {
+        eventLog.textContent = "";
+      });
+      messageInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.shiftKey) {
+          event.preventDefault();
+          sendMessage();
+        }
+      });
     </script>
   </body>
 </html>

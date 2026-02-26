@@ -1,4 +1,8 @@
 .env*
+!src/.env.example
+!src/api/.env.example
+!src/frontend/.env.local.example
+.azure/
 
 node_modules/
 

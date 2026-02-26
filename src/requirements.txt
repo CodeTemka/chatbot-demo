@@ -5,6 +5,7 @@ azure-search-documents
 python-dotenv
 fastapi
 uvicorn[standard]
+gunicorn
 jinja2
 openai
 PyJWT[crypto]

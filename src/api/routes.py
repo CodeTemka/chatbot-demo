@@ -1,12 +1,15 @@
 import json
+import logging
 import os
+import re
 import time
+from pathlib import Path
 from uuid import uuid4
-from typing import Dict, List
+from typing import Dict, List, Set
 
 import fastapi
 from fastapi import Query, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
 from .auth import get_current_user_context
@@ -23,7 +26,77 @@ from .util import ChatRequest, ResetRequest
 from .readiness import build_readiness_payload
 
 router = fastapi.APIRouter()
-templates = Jinja2Templates(directory="api/templates")
+templates_dir = Path(__file__).resolve().parent / "templates"
+templates = Jinja2Templates(directory=str(templates_dir))
+logger = logging.getLogger(__name__)
+
+SMALLTALK_OR_MATH_PATTERNS = (
+    re.compile(r"^\s*(hi|hello|hey|yo|sup|good (morning|afternoon|evening)|thanks?|thank you)\s*[!.?]*\s*$", re.IGNORECASE),
+    re.compile(
+        r"^\s*(what is|what's|calculate|compute|solve)?\s*-?\d+(\.\d+)?\s*(\+|-|\*|x|/|plus|minus|times|multiplied by|divided by)\s*-?\d+(\.\d+)?\s*\??\s*$",
+        re.IGNORECASE,
+    ),
+)
+
+RAG_QUERY_STOPWORDS = {
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "by",
+    "can",
+    "do",
+    "for",
+    "from",
+    "how",
+    "i",
+    "in",
+    "is",
+    "it",
+    "me",
+    "of",
+    "on",
+    "or",
+    "please",
+    "tell",
+    "the",
+    "to",
+    "we",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "with",
+    "you",
+}
+
+ORG_QUERY_HINTS = {
+    "company",
+    "organization",
+    "employee",
+    "employees",
+    "department",
+    "departments",
+    "policy",
+    "policies",
+    "office",
+    "hours",
+    "schedule",
+    "leave",
+    "remote",
+    "salary",
+    "payroll",
+    "benefits",
+    "internal",
+    "support",
+    "hr",
+    "finance",
+}
 
 
 def serialize_sse_event(data: Dict) -> str:
@@ -95,9 +168,61 @@ def resolve_runtime_chat_settings(request: Request, chat_request: ChatRequest) -
     }
 
 
+def should_attempt_rag(user_query: str) -> bool:
+    text = (user_query or "").strip()
+    if not text:
+        return False
+    if any(pattern.match(text) for pattern in SMALLTALK_OR_MATH_PATTERNS):
+        return False
+
+    min_query_terms_raw = os.getenv("RAG_MIN_QUERY_TERMS", "2")
+    try:
+        min_query_terms = max(1, int(min_query_terms_raw))
+    except ValueError:
+        min_query_terms = 2
+
+    return len(extract_query_terms(text)) >= min_query_terms
+
+
+def extract_query_terms(text: str) -> Set[str]:
+    tokens = re.findall(r"[a-z0-9]+", (text or "").lower())
+    return {
+        token
+        for token in tokens
+        if len(token) >= 3 and not token.isdigit() and token not in RAG_QUERY_STOPWORDS
+    }
+
+
+def has_query_term_overlap(user_query: str, docs: List[Dict]) -> bool:
+    query_terms = extract_query_terms(user_query)
+    if not query_terms:
+        return False
+
+    doc_terms: Set[str] = set()
+    for doc in docs:
+        joined = f"{doc.get('title', '')} {doc.get('source', '')} {doc.get('token', '')}"
+        doc_terms.update(re.findall(r"[a-z0-9]+", str(joined).lower()))
+
+    return bool(query_terms.intersection(doc_terms))
+
+
+def has_org_intent(user_query: str) -> bool:
+    return bool(extract_query_terms(user_query).intersection(ORG_QUERY_HINTS))
+
+
 @router.get("/", response_class=HTMLResponse)
 async def home(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request})
+    if getattr(request.app.state, "serve_frontend_dist", False):
+        index_path = getattr(request.app.state, "frontend_index_path", None)
+        if index_path and Path(index_path).exists():
+            return FileResponse(path=index_path)
+
+    return templates.TemplateResponse(request=request, name="index.html", context={})
+
+
+@router.get("/playground", response_class=HTMLResponse)
+async def backend_playground(request: Request):
+    return templates.TemplateResponse(request=request, name="index.html", context={})
 
 
 @router.get("/health")
@@ -206,6 +331,7 @@ async def chat(chat_request: ChatRequest, request: Request):
     }
 
     async def response_stream():
+        conversation_id = (chat_request.conversation_id or "").strip() or str(uuid4())
         incoming_messages = to_openai_messages(chat_request)
         latest_user_message = None
         for msg in reversed(incoming_messages):
@@ -222,11 +348,10 @@ async def chat(chat_request: ChatRequest, request: Request):
 
         try:
             if latest_user_message is None:
-                yield serialize_sse_event({"type": "completed_message", "content": "Error: No user message provided."})
+                yield serialize_sse_event({"type": "completed_message", "content": "Please provide a message to continue."})
                 yield serialize_sse_event({"type": "stream_end"})
                 return
 
-            conversation_id = (chat_request.conversation_id or "").strip() or str(uuid4())
             save_message(db, user_id, conversation_id, latest_user_message["role"], latest_user_message["content"])
             history = get_messages(db, user_id, conversation_id)
             history = trim_to_last_turns(history, max_turns=effective_turns)
@@ -236,7 +361,7 @@ async def chat(chat_request: ChatRequest, request: Request):
 
             user_query = latest_user_message["content"]
 
-            if search_helper is not None:
+            if search_helper is not None and should_attempt_rag(user_query):
                 try:
                     docs = search_helper.retrieve(user_query, k=effective_top_k, retrieval_mode=effective_mode)
                     context = search_helper.build_context(docs)
@@ -247,25 +372,45 @@ async def chat(chat_request: ChatRequest, request: Request):
                     min_docs = int(os.getenv("MIN_RAG_DOCS", "1"))
                     context_ok = len(context.strip()) >= max(1, min_context_chars)
                     docs_ok = retrieved_docs_count >= max(1, min_docs)
+                    overlap_ok = has_query_term_overlap(user_query, docs)
+                    org_intent_ok = has_org_intent(user_query)
 
-                    if context_ok and docs_ok:
+                    if context_ok and docs_ok and (overlap_ok or org_intent_ok):
                         rag_used = True
                     else:
                         rag_used = False
                         context = ""
                         citations = []
-                        reasons = []
-                        if not docs_ok:
-                            reasons.append(f"docs<{min_docs}")
-                        if not context_ok:
-                            reasons.append(f"context_chars<{min_context_chars}")
-                        reason_msg = ", ".join(reasons) if reasons else "weak_context"
-                        yield serialize_sse_event({"type": "rag_warning", "content": f"RAG context too weak, using fallback: {reason_msg}"})
-                except Exception as e:
+                        logger.info(
+                            "Skipping RAG context for user_id=%s conversation_id=%s (docs_ok=%s, context_ok=%s, overlap_ok=%s, org_intent_ok=%s)",
+                            user_id,
+                            conversation_id,
+                            docs_ok,
+                            context_ok,
+                            overlap_ok,
+                            org_intent_ok,
+                        )
+                except Exception:
+                    logger.exception(
+                        "RAG retrieval failed for user_id=%s conversation_id=%s",
+                        user_id,
+                        conversation_id,
+                    )
                     rag_used = False
                     context = ""
                     citations = []
-                    yield serialize_sse_event({"type": "rag_warning", "content": f"RAG failed, using fallback: {e}"})
+                    yield serialize_sse_event(
+                        {
+                            "type": "rag_warning",
+                            "content": "Knowledge base is unavailable; continuing without retrieved documents.",
+                        }
+                    )
+            elif search_helper is not None:
+                logger.info(
+                    "Skipping RAG retrieval for user_id=%s conversation_id=%s (simple query)",
+                    user_id,
+                    conversation_id,
+                )
 
             style_prompts = {
                 "concise": "Keep the answer short and practical (3-5 sentences unless asked for more).",
@@ -338,8 +483,18 @@ async def chat(chat_request: ChatRequest, request: Request):
             yield serialize_sse_event({"type": "trace", "content": trace})
             yield serialize_sse_event({"type": "stream_end"})
 
-        except Exception as e:
-            yield serialize_sse_event({"type": "completed_message", "content": f"Error: {e}"})
+        except Exception:
+            logger.exception(
+                "Chat response stream failed for user_id=%s conversation_id=%s",
+                user_id,
+                conversation_id,
+            )
+            yield serialize_sse_event(
+                {
+                    "type": "completed_message",
+                    "content": "Something went wrong while generating a response. Please try again.",
+                }
+            )
             yield serialize_sse_event({"type": "stream_end"})
 
     return StreamingResponse(response_stream(), headers=headers)

@@ -29,6 +29,26 @@ class EvaluateEnvTests(unittest.TestCase):
         self.assertTrue(result["openai_key_mode"])
         self.assertEqual(result["warnings"], [])
 
+    def test_partial_rag_and_openai_key_mode_emit_warnings(self):
+        env = {
+            "PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/test",
+            "AZURE_AI_CHAT_DEPLOYMENT_NAME": "gpt-4o-mini",
+            "AZURE_AI_SEARCH_ENDPOINT": "https://search-example.search.windows.net",
+            "AZURE_OPENAI_API_KEY": "test-key",
+        }
+
+        result = evaluate_env(env)
+
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["rag_enabled"])
+        self.assertFalse(result["openai_key_mode"])
+        self.assertIn("AZURE_AI_SEARCH_INDEX_NAME", result["rag_missing"])
+        self.assertIn("AZURE_AI_EMBED_DEPLOYMENT_NAME", result["rag_missing"])
+        self.assertIn("AZURE_OPENAI_ENDPOINT", result["openai_key_mode_missing"])
+        self.assertEqual(len(result["warnings"]), 2)
+        self.assertIn("RAG is partially configured", result["warnings"][0])
+        self.assertIn("OpenAI API-key mode is partially configured", result["warnings"][1])
+
 
 if __name__ == "__main__":
     unittest.main()
